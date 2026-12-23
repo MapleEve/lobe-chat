@@ -6,7 +6,9 @@ import type {
   OpenAIChatMessage,
 } from '@lobechat/types';
 import { stableJsonDigest } from '@lobechat/utils';
+import { escapeRegExp } from 'es-toolkit';
 
+import { SYSTEM_CONTEXT_END, SYSTEM_CONTEXT_START } from '../../../base/constants';
 import { PlaceholderVariablesProcessor } from '../../../processors/PlaceholderVariables';
 import type { ContextProcessor, Message } from '../../../types';
 import type { UniformTool } from '../../tools/types';
@@ -19,7 +21,6 @@ declare module '../../../types' {
 
 /** These providers describe state; their updates must not rewrite earlier turns. */
 const sessionProviders = new Set([
-  'SystemDateProvider',
   'AgentAccountContextInjector',
   'WorkspaceContextInjector',
   'ToolDiscoveryProvider',
@@ -61,6 +62,7 @@ const systemProviders = new Set([
   'AgentIdentityInjector',
   'EvalContextSystemInjector',
   'BotPlatformContextInjector',
+  'InlineVisualsProvider',
   'ModelInfoProvider',
   'HistorySummaryProvider',
   'AgentDocumentSystemAppendInjector',
@@ -70,6 +72,8 @@ const structuralProcessors = new Set([
   'PlaceholderMessageFilterProcessor',
   'HistoryTruncateProcessor',
   'ContextSelectionsInjector',
+  'SentAtInjector',
+  'SourceDeviceInjector',
   'LocalSystemToolSnapshotInjector',
   'SubAgentResultMessageProcessor',
   'InputTemplateProcessor',
@@ -122,6 +126,27 @@ const comparable = (messages: OpenAIChatMessage[]) =>
     })),
   );
 
+const systemContextBlock = new RegExp(
+  `${escapeRegExp(SYSTEM_CONTEXT_START)}[\\s\\S]*?${escapeRegExp(SYSTEM_CONTEXT_END)}`,
+  'g',
+);
+const withoutSystemContext = (value: string) => value.replaceAll(systemContextBlock, '');
+
+/**
+ * Structural processors (e.g. SentAtInjector) may already have wrapped
+ * the user turn in a system context block. Wrapper-aware providers would then insert their
+ * block inside it, which is neither an append nor stable across turns, so capture each
+ * provider against the turn without that block.
+ */
+const captureContent = (content: Message['content']): Message['content'] => {
+  if (typeof content === 'string') return withoutSystemContext(content);
+  if (!content.some((part) => part.type === 'text' && part.text.includes(SYSTEM_CONTEXT_START)))
+    return content;
+  return content.map((part) =>
+    part.type === 'text' ? { ...part, text: withoutSystemContext(part.text) } : part,
+  );
+};
+
 const wireMessage = (message: Message): OpenAIChatMessage => ({
   content: message.content,
   role: message.role as OpenAIChatMessage['role'],
@@ -167,11 +192,14 @@ export class ContextReplayCoordinator {
         // They stay local to capture; the original history is returned unchanged.
         const existingIds = new Set(context.messages.map((message) => message.id));
         const captureMessages = context.messages.map((message, index) => {
-          if (message.id) return message;
+          const content =
+            message.role === 'user' ? captureContent(message.content) : message.content;
+          const captured = content === message.content ? message : { ...message, content };
+          if (captured.id) return captured;
           let id = `replay-input:${this.input.invocationId}:${index}`;
           while (existingIds.has(id)) id += ':';
           existingIds.add(id);
-          return { ...message, id };
+          return { ...captured, id };
         });
         const result = await processor.process({ ...context, messages: captureMessages });
         if (result.isAborted) return result;

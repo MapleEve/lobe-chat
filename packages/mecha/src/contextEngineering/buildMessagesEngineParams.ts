@@ -11,9 +11,10 @@ const definedOnly = <T extends Record<string, unknown>>(record: T): Partial<T> =
   ) as Partial<T>;
 
 const builtInProviders = new Set<string>(Object.values(ModelProvider));
-const responsesProviders = new Set<string>([
+const toolAnchoringProviders = new Set<string>([
   ModelProvider.OpenAI,
   ModelProvider.ChatGPT,
+  ModelProvider.DeepSeek,
   ModelProvider.LobeHub,
 ]);
 
@@ -53,7 +54,7 @@ export const buildMessagesEngineParams = (snapshot: ContextSnapshot): MessagesEn
   const enabledToolIds = tools?.enabledToolIds;
 
   // An eval attempt runs on its case clock: every "today" the model sees —
-  // `{{date}}`, the system date line, a tool prompt's current date — renders
+  // `{{date}}`, a tool prompt's current date — renders
   // from the session date in the case timezone (UTC when none), never from the
   // wall clock or the caller's timezone.
   const evalClock = world?.evalContext?.sessionDate
@@ -85,7 +86,7 @@ export const buildMessagesEngineParams = (snapshot: ContextSnapshot): MessagesEn
     },
     enableAgentMode: run.enableAgentMode,
     enableExpertise: withRuntimePrompt && run.enableExpertise,
-    ...(!withRuntimePrompt && { enableModelInfo: false, enableSystemDate: false }),
+    ...(!withRuntimePrompt && { enableModelInfo: false, enableSentAt: false }),
     enableMcpAppContext: run.enableMcpAppContext,
     expertise: run.expertise,
     forceFinish: run.forceFinish,
@@ -125,7 +126,7 @@ export const buildMessagesEngineParams = (snapshot: ContextSnapshot): MessagesEn
       // decision until aliases, relays and the effective protocol are resolved.
       anchorActivatedTools:
         !!run.contextReplay ||
-        responsesProviders.has(model.provider) ||
+        toolAnchoringProviders.has(model.provider) ||
         !builtInProviders.has(model.provider),
       disabledToolIdentifiers,
       manifests: withRuntimePrompt ? manifests : [],
@@ -143,7 +144,6 @@ export const buildMessagesEngineParams = (snapshot: ContextSnapshot): MessagesEn
       timezone,
       variables,
     }),
-    timezone,
 
     // --- world (frozen at creation) ---
     ...definedOnly({
@@ -152,6 +152,7 @@ export const buildMessagesEngineParams = (snapshot: ContextSnapshot): MessagesEn
       connectorOwnershipNote: world?.connectorOwnershipNote,
       discordContext: world?.discordContext,
       evalContext: world?.evalContext,
+      inlineVisuals: world?.inlineVisuals,
       projectInstructions: world?.projectInstructions,
       userMemory: withRuntimePrompt ? world?.userMemory : undefined,
     }),

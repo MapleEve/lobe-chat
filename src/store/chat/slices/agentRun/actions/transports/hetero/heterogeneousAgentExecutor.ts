@@ -100,7 +100,7 @@ import { createMessageWriteBatcher, type ToolMessageUpdateOperation } from './me
 import { createPendingCreateLedger } from './pendingCreateLedger';
 import { waitForPersistQueue } from './persistQueue';
 import { resolveQuotaAccountSpawnPlan } from './resolveQuotaAccountEnv';
-import { buildEditedTopicPreviousConversation } from './resumeReplay';
+import { buildEditedTopicPreviousConversation, hasHistoryElsewhere } from './resumeReplay';
 import { buildLobeHubSessionEnv } from './sessionEnv';
 import { createShellWorkScan } from './shellWorkScan';
 import {
@@ -520,16 +520,16 @@ export const executeHeterogeneousAgent = async (
   let heteroSessionId: string | undefined;
 
   /**
-   * Per-message provenance stamped on every row this run persists: the CC
-   * session id (`heteroSessionId`) and, when known, the turn's CC `message.id`
-   * (`heteroMessageId`). Returns `{}` when neither is known so callers can
-   * spread it without minting empty metadata. Mirrors the server handler's
-   * `heteroProvenance`.
+   * Provenance stamped on every row this run persists: the `operationId` (usage stats
+   * attribute relay charges through it), the CC session id and, when known, the turn's
+   * CC `message.id`. Mirrors the server handler's `heteroProvenance`.
    */
   const heteroProvenance = (
     heteroMessageId?: string,
-  ): { heteroMessageId?: string; heteroSessionId?: string } => {
-    const out: { heteroMessageId?: string; heteroSessionId?: string } = {};
+  ): { heteroMessageId?: string; heteroSessionId?: string; operationId: string } => {
+    const out: { heteroMessageId?: string; heteroSessionId?: string; operationId: string } = {
+      operationId,
+    };
     if (heteroSessionId) out.heteroSessionId = heteroSessionId;
     if (heteroMessageId) out.heteroMessageId = heteroMessageId;
     return out;
@@ -754,6 +754,7 @@ export const executeHeterogeneousAgent = async (
             workingDirectory,
             activeSessionBindingKey,
           ),
+          heteroSessionCarryover: undefined, // this machine's own session replaces a move's
           heteroSessionId: sessionId,
           heteroSessionIdByWorkingDirectory: setHeteroSessionIdForWorkingDirectory(
             topicMetadata,
@@ -1401,7 +1402,7 @@ export const executeHeterogeneousAgent = async (
         if (intent.reasoning !== undefined) update.reasoning = { content: intent.reasoning };
         if (intent.model) update.model = intent.model;
         if (intent.provider) update.provider = intent.provider;
-        if (intent.metadata) update.metadata = intent.metadata;
+        if (intent.metadata) update.metadata = { ...intent.metadata, operationId };
         if (Object.keys(update).length === 0) return;
         messageWriteBatcher.enqueueUpdateMessage(
           intent.messageId,
@@ -2299,8 +2300,7 @@ export const executeHeterogeneousAgent = async (
       },
     });
 
-    // Raw rows first: the display map collapses history into virtual
-    // `assistantGroup` rows, which carry no replayable turn.
+    // Raw rows: the display map's virtual `assistantGroup` rows carry no replayable turn.
     const replaySource = (get().dbMessagesMap?.[messageMapKey(context)] ??
       get().messagesMap?.[messageMapKey(context)]) as UIChatMessage[] | undefined;
 
@@ -2309,12 +2309,12 @@ export const executeHeterogeneousAgent = async (
       agentSystemContext: withHeteroContext(heterogeneousProvider.systemContext, message, context),
       contextSelections,
       pageSelections,
-      // Only a Codex edit-and-resend topic starts with copied history but no native
-      // session; every other fresh session (new topic, cwd-change reset) starts without replay.
+      // Only a topic whose history has no native session here (a Codex edit copy, a machine
+      // move) starts with copied history; any other fresh session (cwd reset) starts without.
       previousConversation:
         !resumeSessionId &&
         !replayTranscript &&
-        getTopicMetadataById(get(), context.topicId ?? undefined)?.editedFrom
+        hasHistoryElsewhere(getTopicMetadataById(get(), context.topicId ?? undefined))
           ? buildEditedTopicPreviousConversation(replaySource, assistantMessageId)
           : undefined,
       uncommittedChanges: await readUncommitted(get(), params),

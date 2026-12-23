@@ -1,5 +1,6 @@
 import type {
   ConversationContext,
+  FollowUpBehavior,
   MessageMapScope,
   MessageMetadata,
   UploadFileItem,
@@ -356,6 +357,12 @@ export interface QueuedMessage {
   files?: string[];
   /** Snapshot of file previews (id, name, mime, url) for tray rendering and optimistic resume */
   filesPreview?: QueuedFile[];
+  /**
+   * The Follow-up behavior this message was sent with (Cmd/Ctrl+Enter sends
+   * with the opposite of the setting). Unset: the setting decides, read at
+   * each decision like before.
+   */
+  followUpMode?: FollowUpBehavior;
   /** Mirrors SendMessageParams.forceRuntime so a queued task-topic follow-up
    *  keeps its gateway pin when the queue drains. */
   forceRuntime?: 'client' | 'gateway' | 'hetero';
@@ -374,12 +381,14 @@ export interface QueuedMessage {
    * never sent on its own; the user sends it again or deletes it.
    */
   localSteer?: 'delivering' | 'unknown';
+  localSteerWithdrawable?: boolean;
   metadata?: MessageMetadata;
   /**
    * A run already took this follow-up from the server queue and is handing it
    * to the agent (a live Claude Code session reads it after its current step).
-   * It can no longer be edited, sent now or deleted; it leaves the tray once
-   * the agent confirms it, or turns back into a waiting entry if that fails.
+   * It can no longer be sent now; Claude Code can still drop it for Edit or
+   * Delete until it reads it. It leaves the tray once the agent confirms it,
+   * or turns back into a waiting entry if that fails.
    */
   serverDelivering?: boolean;
   /**

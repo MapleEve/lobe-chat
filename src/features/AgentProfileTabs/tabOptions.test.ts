@@ -11,10 +11,12 @@ import {
 const labels = {
   'automations': 'tab.automations',
   'channel': 'tab.integration',
+  'credentials': 'creds.agent.title',
   'deliveries': 'tab.deliveries',
   'engine': 'tab.engine',
   'environment': 'tab.environment',
   'graph': 'agentTab.graph',
+  'inbox': 'tab.inbox',
   'instruction': 'tab.instruction',
   'knowledge': 'tab.knowledge',
   'mail': 'tab.mail',
@@ -49,6 +51,7 @@ describe('getAgentProfileTab', () => {
     ['/agent/agt_1/self-evolving', 'self-evolving'],
     ['/acme/agent/agt_1/deliveries', 'deliveries'],
     ['/agent/agt_1/webhook', 'webhook'],
+    ['/acme/agent/agt_1/inbox', 'inbox'],
     ['/acme/agent/agt_1/opening', 'opening'],
     ['/agent/agt_1/graph', 'graph'],
     ['/acme/agent/agt_1/permission', 'permission'],
@@ -90,6 +93,7 @@ describe('buildAgentProfileTabOptions', () => {
       'environment',
       'tools',
       'skills',
+      'credentials',
       'channel',
       'statistics',
       'share',
@@ -115,6 +119,7 @@ describe('buildAgentProfileTabOptions', () => {
       'environment',
       'tools',
       'skills',
+      'credentials',
       'channel',
       'statistics',
     ]);
@@ -181,6 +186,7 @@ describe('buildAgentProfileTabOptions', () => {
       'environment',
       'tools',
       'skills',
+      'credentials',
       'mail',
       'channel',
       'statistics',
@@ -302,6 +308,49 @@ describe('instruction, knowledge, engine, environment, tools and skills tabs', (
     ]);
   });
 
+  it('gives a hosted agent its inbox instead of environment, mail, IM bots and statistics', () => {
+    const options = buildAgentProfileTabOptions({
+      ...base,
+      heterogeneous: true,
+      hosted: true,
+      mailSupported: true,
+    });
+
+    expect(options.map((option) => option.value)).toEqual(['profile', 'engine', 'inbox']);
+  });
+
+  it('keeps mail, IM bots or statistics on a hosted agent only while it owns the current page', () => {
+    for (const active of ['mail', 'channel', 'statistics'] as const) {
+      const options = buildAgentProfileTabOptions({
+        ...base,
+        active,
+        heterogeneous: true,
+        hosted: true,
+        mailSupported: true,
+      });
+
+      expect(options.map((option) => option.value)).toContain(active);
+    }
+  });
+
+  it('keeps the inbox off every agent that is not hosted', () => {
+    const options = buildAgentProfileTabOptions({ ...base, heterogeneous: true });
+
+    expect(options.map((option) => option.value)).not.toContain('inbox');
+  });
+
+  it('keeps the inbox for a hosted agent only for members who can configure it', () => {
+    const options = buildAgentProfileTabOptions({
+      ...base,
+      active: 'profile',
+      canConfigure: false,
+      heterogeneous: true,
+      hosted: true,
+    });
+
+    expect(options.map((option) => option.value)).toEqual(['profile']);
+  });
+
   it('keeps tools when it owns the current page even if the agent has none', () => {
     const options = buildAgentProfileTabOptions({
       ...base,
@@ -329,6 +378,8 @@ describe('instruction, knowledge, engine, environment, tools and skills tabs', (
     ['/acme/agent/agt_1/tools', 'tools'],
     ['/agent/agt_1/instruction', 'instruction'],
     ['/agent/agt_1/skills', 'skills'],
+    ['/agent/agt_1/credentials', 'credentials'],
+    ['/acme/agent/agt_1/credentials/', 'credentials'],
     ['/agent/agt_1/knowledge', 'knowledge'],
   ])('maps %s to its tab', (pathname, tab) => {
     expect(getAgentProfileTab(pathname)).toBe(tab);
@@ -341,7 +392,7 @@ describe('groupAgentProfileTabOptions', () => {
     value,
   });
 
-  it('keeps who-it-is on top, then capabilities, mail and IM bots under identity, then growth', () => {
+  it('keeps who-it-is on top, then capabilities, inbox, mail and IM bots under external connections, then growth', () => {
     const groups = groupAgentProfileTabOptions(
       (
         [
@@ -352,6 +403,8 @@ describe('groupAgentProfileTabOptions', () => {
           'environment',
           'tools',
           'skills',
+          'credentials',
+          'inbox',
           'mail',
           'channel',
           'self-evolving',
@@ -365,11 +418,23 @@ describe('groupAgentProfileTabOptions', () => {
     expect(groups.map((group) => [group.key, group.options.map((item) => item.value)])).toEqual([
       ['profile', ['profile']],
       ['shape', ['instruction', 'knowledge']],
-      ['setup', ['engine', 'environment', 'tools', 'skills']],
-      ['identity', ['mail', 'channel']],
+      ['setup', ['engine', 'environment', 'tools', 'skills', 'credentials']],
+      ['connections', ['inbox', 'mail', 'channel']],
       ['growth', ['self-evolving', 'deliveries', 'statistics']],
       ['general', ['share']],
     ]);
+  });
+
+  it('lists every tab in one untitled section when flat', () => {
+    const groups = groupAgentProfileTabOptions(
+      (['profile', 'opening', 'engine', 'inbox'] as const).map(option),
+      { flat: true },
+    );
+
+    expect(groups.map((group) => [group.key, group.options.map((item) => item.value)])).toEqual([
+      ['general', ['profile', 'opening', 'engine', 'inbox']],
+    ]);
+    expect(groupAgentProfileTabOptions([], { flat: true })).toEqual([]);
   });
 
   it('leaves out a group with nothing to open', () => {
@@ -444,7 +509,7 @@ describe('automations tab', () => {
     const tabsOf = (key: string) =>
       groups.find((group) => group.key === key)?.options.map((option) => option.value);
 
-    expect(tabsOf('identity')).toEqual(['channel']);
+    expect(tabsOf('connections')).toEqual(['channel']);
     expect(tabsOf('advanced')).toEqual(['automations']);
   });
 
@@ -537,13 +602,13 @@ describe('opening and graph tabs', () => {
       groups.find((group) => group.key === key)?.options.map((option) => option.value);
 
     expect(tabsOf('shape')).toEqual(['instruction', 'knowledge', 'opening']);
-    expect(tabsOf('setup')).toEqual(['engine', 'environment', 'tools', 'skills']);
+    expect(tabsOf('setup')).toEqual(['engine', 'environment', 'tools', 'skills', 'credentials']);
     expect(tabsOf('advanced')).toEqual(['graph']);
     expect(groups.map((group) => group.key)).toEqual([
       'profile',
       'shape',
       'setup',
-      'identity',
+      'connections',
       'advanced',
       'growth',
     ]);

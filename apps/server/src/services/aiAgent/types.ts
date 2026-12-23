@@ -7,6 +7,7 @@ import type {
   ChatTopicWebhookContext,
   ExecAgentParams,
   ExternalOriginMetadata,
+  HeteroBuiltinTools,
   LobeAgentChatConfig,
   LobeAgentConfig,
   MessageMetadata,
@@ -22,6 +23,10 @@ import type { AgentConfigWithId } from '@/server/services/agent';
 import type { ClientRunSnapshot } from '@/server/services/agentRuntime/foregroundOperation';
 import type { AgentHook } from '@/server/services/agentRuntime/hooks/types';
 import type { EvalRuntimeContext } from '@/server/services/agentRuntime/types';
+import type {
+  WebhookRouteGrant,
+  webhookRouteGrantKey,
+} from '@/server/services/inboundWebhook/routeGrant';
 
 import type { DeviceAccessReason } from './deviceAccessPolicy';
 import type { RunFacts } from './runFacts';
@@ -108,6 +113,12 @@ export interface InternalExecAgentParams extends ExecAgentParams {
    */
   acceptsFileWorks?: boolean;
   /**
+   * The calling client renders structured recovery cards for failed
+   * image-generation tool results (`image_tool_error_card`), derived from
+   * `aiAgent.execAgent`'s `streamFeatures`.
+   */
+  acceptsImageToolErrorCard?: boolean;
+  /**
    * The calling client handles `member_runtime_end`, derived from the
    * `streamFeatures` it declared on `aiAgent.execAgent`. See
    * `OperationCreationParams.acceptsMemberRuntimeEnd`.
@@ -153,6 +164,12 @@ export interface InternalExecAgentParams extends ExecAgentParams {
    * message as `metadata.botSender` so the UI shows them instead of the owner.
    */
   botSender?: BotSenderMetadata;
+  /**
+   * External agent runtimes (Claude Code, Codex): whether the agent keeps its own
+   * built-in tools next to `functionTools`. Unset: `none` when `functionTools`
+   * are given, else `default`.
+   */
+  builtinTools?: HeteroBuiltinTools;
   /**
    * chatConfig overrides (thinking / reasoning-effort extend params) merged over
    * the executing agent's own chatConfig, skipping nulled keys. Internal-only:
@@ -215,6 +232,11 @@ export interface InternalExecAgentParams extends ExecAgentParams {
     /** External URL — fetched if no buffer provided */
     url?: string;
   }>;
+  /**
+   * This start stopped the run the topic had, which may still be saving its last text. Set by
+   * `runWithTopicStart`.
+   */
+  followsStoppedRun?: boolean;
   /** Client-side function tools from Response API — injected into LLM with source='client' */
   functionTools?: Array<{ description?: string; name: string; parameters?: Record<string, any> }>;
   /** External lifecycle hooks (auto-adapt to local/production mode) */
@@ -349,6 +371,11 @@ export interface InternalExecAgentParams extends ExecAgentParams {
    */
   selectedToolIds?: string[];
   /**
+   * When the user sent this turn, when that was before the run started (a
+   * queued follow-up). Server-set only; the run's start time otherwise.
+   */
+  sentAt?: Date;
+  /**
    * Shared-agent visitor gate. Set ONLY by the shareChat router after the
    * share access check — never client-passable. Restricts tools/memory/files at
    * operation-build time, denies device access, and scopes the visitor's rows.
@@ -418,6 +445,7 @@ export interface InternalExecAgentParams extends ExecAgentParams {
    * Use { approvalMode: 'headless' } for async tasks that should never wait for human approval
    */
   userInterventionConfig?: UserInterventionConfig;
+  [webhookRouteGrantKey]?: WebhookRouteGrant;
   /**
    * Server-only: the generic webhook thread a run starts for. Written to a
    * Topic the run creates as `metadata.webhook`, which is how later deliveries

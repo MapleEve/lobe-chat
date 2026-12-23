@@ -1,6 +1,11 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  CHANNELS_HIDDEN_BY_DEFAULT,
+  GENERATION_IN_MORE_BY_DEFAULT,
+} from '@/store/global/selectors/systemStatus';
+
 import { useSidebarSectionMenuItems } from './useSidebarSectionMenuItems';
 
 const mocks = vi.hoisted(() => ({
@@ -66,8 +71,9 @@ describe('useSidebarSectionMenuItems', () => {
     mocks.recents = [{ id: 'r1' }];
     mocks.openCustomizeSidebarModal.mockReset();
     mocks.updateSystemStatus.mockReset();
+    // Channels and Generation shown: the user turned them back on after the defaults moved them.
     mocks.status = {
-      hiddenSidebarSections: [],
+      hiddenSidebarSections: [CHANNELS_HIDDEN_BY_DEFAULT, GENERATION_IN_MORE_BY_DEFAULT],
       sidebarItems: ['tasks', 'favorites', 'recents', 'agent', 'channels', '__spacer__', 'image'],
     };
   });
@@ -90,22 +96,33 @@ describe('useSidebarSectionMenuItems', () => {
       sidebarItems: string[];
     };
     const spacerIndex = sidebarItems.indexOf('__spacer__');
-    expect(sidebarItems.slice(spacerIndex - 4, spacerIndex)).toEqual([
+    // Projects (here off, so rendering nothing) sit in the block above Agents.
+    expect(sidebarItems.slice(spacerIndex - 5, spacerIndex)).toEqual([
       'favorites',
       'recents',
+      'project',
       'channels',
       'agent',
     ]);
   });
 
   it('hides the section', () => {
-    mocks.status.hiddenSidebarSections = ['recents'];
+    mocks.status.hiddenSidebarSections = [
+      'recents',
+      CHANNELS_HIDDEN_BY_DEFAULT,
+      GENERATION_IN_MORE_BY_DEFAULT,
+    ];
 
     const hide = find(itemsFor('favorites'), 'hideSection');
     act(() => hide.onClick!());
 
     expect(mocks.updateSystemStatus).toHaveBeenCalledWith({
-      hiddenSidebarSections: ['recents', 'favorites'],
+      hiddenSidebarSections: [
+        'recents',
+        CHANNELS_HIDDEN_BY_DEFAULT,
+        GENERATION_IN_MORE_BY_DEFAULT,
+        'favorites',
+      ],
     });
   });
 
@@ -144,10 +161,11 @@ describe('useSidebarSectionMenuItems', () => {
       sidebarItems: string[];
     };
     const imageIndex = sidebarItems.indexOf('image');
-    expect(sidebarItems.slice(imageIndex, imageIndex + 5)).toEqual([
+    expect(sidebarItems.slice(imageIndex, imageIndex + 6)).toEqual([
       'image',
       'favorites',
       'recents',
+      'project',
       'agent',
       'channels',
     ]);
@@ -191,10 +209,10 @@ describe('useSidebarSectionMenuItems', () => {
     };
     // Channels pass Tasks, the nearest section that renders, and the sections
     // stay one block led by Channels.
-    const block = ['channels', 'recents', 'favorites', 'agent'];
+    const block = ['channels', 'recents', 'favorites', 'project', 'agent'];
     const start = sidebarItems.indexOf('channels');
     expect(start).toBeLessThan(sidebarItems.indexOf('tasks'));
-    expect(sidebarItems.slice(start, start + 4)).toEqual(block);
+    expect(sidebarItems.slice(start, start + block.length)).toEqual(block);
   });
 
   it('keeps Recents a move target while they are still loading', () => {

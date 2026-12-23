@@ -1,7 +1,12 @@
 import { type AgentState, getLlmCallCount, normalizeAgentState } from '@lobechat/agent-runtime';
+import type { FollowUpBehavior } from '@lobechat/types';
 import debug from 'debug';
 
-import { type AgentOperationMetadata, type StepResult } from './AgentStateManager';
+import {
+  type AgentOperationMetadata,
+  type SaveStateResult,
+  type StepResult,
+} from './AgentStateManager';
 import { type IAgentStateManager } from './types';
 
 const log = debug('lobe-server:agent-runtime:in-memory-state-manager');
@@ -17,13 +22,14 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
   private stepLocks: Map<string, { expiresAt: number; ownerId: string }> = new Map();
   private inlineResumes: Map<string, string> = new Map();
   private interrupted: Set<string> = new Set();
-  private queuedMessages: Set<string> = new Set();
+  private queuedMessages = new Map<string, FollowUpBehavior | undefined>();
 
   private executionLockKey(operationId: string): string {
     return `agent_runtime_operation_lock:${operationId}`;
   }
 
-  async saveAgentState(operationId: string, state: AgentState): Promise<void> {
+  async saveAgentState(operationId: string, state: AgentState): Promise<SaveStateResult> {
+    const previousStatus = this.states.get(operationId)?.status;
     // Deep clone to avoid reference issues
     this.states.set(operationId, structuredClone(state));
 
@@ -37,6 +43,7 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
     }
 
     log('[%s] Saved state for step %d', operationId, state.stepCount);
+    return { previousStatus };
   }
 
   async loadAgentState(operationId: string): Promise<AgentState | null> {
@@ -54,7 +61,8 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
     return this.states.get(operationId)?.status ?? null;
   }
 
-  async saveStepResult(operationId: string, stepResult: StepResult): Promise<void> {
+  async saveStepResult(operationId: string, stepResult: StepResult): Promise<SaveStateResult> {
+    const previousStatus = this.states.get(operationId)?.status;
     // Save latest state
     // Use JSON round-trip instead of structuredClone to safely handle
     // non-cloneable objects (e.g. DOM ErrorEvent from Neon DB errors)
@@ -93,6 +101,7 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
     }
 
     log('[%s:%d] Saved step result', operationId, stepResult.stepIndex);
+    return { previousStatus };
   }
 
   async getExecutionHistory(operationId: string, limit: number = 50): Promise<any[]> {
@@ -112,8 +121,8 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
   async createOperationMetadata(
     operationId: string,
     data: {
+      acceptsImageToolErrorCard?: boolean;
       acceptsMemberRuntimeEnd?: boolean;
-      agentConfig?: any;
       mirrorToOperationId?: string;
       modelRuntimeConfig?: any;
       streamOwnerUserId?: string;
@@ -122,8 +131,8 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
     },
   ): Promise<void> {
     const metadata: AgentOperationMetadata = {
+      acceptsImageToolErrorCard: data.acceptsImageToolErrorCard,
       acceptsMemberRuntimeEnd: data.acceptsMemberRuntimeEnd,
-      agentConfig: data.agentConfig,
       createdAt: new Date().toISOString(),
       lastActiveAt: new Date().toISOString(),
       mirrorToOperationId: data.mirrorToOperationId,
@@ -148,13 +157,27 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
     return this.interrupted.has(operationId);
   }
 
-  async setQueuedMessages(operationId: string, pending: boolean): Promise<void> {
-    if (pending) this.queuedMessages.add(operationId);
+  async isStopped(operationId: string): Promise<boolean> {
+    return (
+      this.interrupted.has(operationId) || this.states.get(operationId)?.status === 'interrupted'
+    );
+  }
+
+  async setQueuedMessages(
+    operationId: string,
+    pending: boolean,
+    followUpMode?: FollowUpBehavior,
+  ): Promise<void> {
+    if (pending) this.queuedMessages.set(operationId, followUpMode);
     else this.queuedMessages.delete(operationId);
   }
 
   async hasQueuedMessages(operationId: string): Promise<boolean> {
     return this.queuedMessages.has(operationId);
+  }
+
+  async getQueuedMessagesMode(operationId: string): Promise<FollowUpBehavior | undefined> {
+    return this.queuedMessages.get(operationId);
   }
 
   async deleteAgentOperation(operationId: string): Promise<void> {
@@ -273,6 +296,11 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
 
     this.stepLocks.set(key, { expiresAt: now + ttlSeconds * 1000, ownerId });
     return true;
+  }
+
+  async isStepLockHeld(operationId: string): Promise<boolean> {
+    const existing = this.stepLocks.get(this.executionLockKey(operationId));
+    return !!existing && existing.expiresAt > Date.now();
   }
 
   async refreshStepLock(

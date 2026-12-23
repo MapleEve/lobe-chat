@@ -4,6 +4,7 @@ import { formatElapsedClockTime } from '@lobechat/utils';
 import {
   getTopicMetadataWorkingDirectoryEffectivePath,
   getTopicMetadataWorkingDirectorySourcePath,
+  isTopicRunningOnServer,
 } from '@lobechat/utils/client/topic';
 import {
   createStaticStyles,
@@ -20,7 +21,7 @@ import {
 } from '@lobehub/ui';
 import dayjs from 'dayjs';
 import isEqual from 'fast-deep-equal';
-import { MessageSquareDashed, TargetIcon } from 'lucide-react';
+import { MessageSquareDashed, TargetIcon, WebhookIcon } from 'lucide-react';
 import type { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, RefObject } from 'react';
 import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -31,6 +32,8 @@ import DotsLoading from '@/components/DotsLoading';
 import { TOPIC_STATUS_VISUALS } from '@/components/ExecutionStatus';
 import RingLoadingIcon from '@/components/RingLoading';
 import UnreadDot from '@/components/UnreadDot';
+import { ICON_SIZE } from '@/const/iconSize';
+import { TopicTrigger } from '@/const/topic';
 import { isDesktop } from '@/const/version';
 import { getPlatformIcon } from '@/features/AgentChannel/const';
 import { TopicMigrationIndicator } from '@/features/AgentTransferMigration';
@@ -224,6 +227,8 @@ interface TopicItemProps {
    */
   suppressAgentAvatar?: boolean;
   title: string;
+  /** `topic.trigger` — a webhook-started topic marks the row's identity slot. */
+  trigger?: string | null;
   /** Creator of the topic; drives the workspace creator avatar. */
   userId?: string;
 }
@@ -251,6 +256,7 @@ const TopicItemRow = memo<TopicItemRowProps>(
     runStartedAt,
     status,
     showWorkingDirectory,
+    trigger,
     userId,
     defaultTopicActive,
     isTopicActive,
@@ -378,7 +384,9 @@ const TopicItemRow = memo<TopicItemRowProps>(
     }, []);
 
     const isFailed = status === 'failed';
-    const isRunning = status === 'running';
+    // A run started elsewhere (CLI, another device or tab) may only carry the
+    // server's run marker while the persisted status is still `active`.
+    const isRunning = isTopicRunningOnServer({ metadata, runStartedAt, status });
     const isScheduled = status === 'scheduled';
     const isWaitingForHuman = status === 'waitingForHuman';
     // Post-visible-output tail: the user-visible answer is complete but the run
@@ -397,7 +405,7 @@ const TopicItemRow = memo<TopicItemRowProps>(
     );
     const workingDirectoryNode = workingDirectoryDisplay ? (
       <Flexbox horizontal align={'center'} gap={4} style={{ overflow: 'hidden' }}>
-        <DirIcon repoType={workingDirectoryDisplay.repoType} size={13} />
+        <DirIcon repoType={workingDirectoryDisplay.repoType} size={ICON_SIZE.xs} />
         <Text ellipsis fontSize={12} style={{ color: cssVar.colorTextDescription }}>
           {workingDirectoryDisplay.label}
         </Text>
@@ -471,7 +479,7 @@ const TopicItemRow = memo<TopicItemRowProps>(
             isLoading ? (
               <RingLoadingIcon
                 ringColor={loadingRingColor}
-                size={14}
+                size={ICON_SIZE.sm}
                 style={{ color: cssVar.colorWarning }}
               />
             ) : (
@@ -523,7 +531,7 @@ const TopicItemRow = memo<TopicItemRowProps>(
         return (
           <RingLoadingIcon
             ringColor={loadingRingColor}
-            size={14}
+            size={ICON_SIZE.sm}
             style={{ color: cssVar.colorWarning }}
           />
         );
@@ -552,7 +560,7 @@ const TopicItemRow = memo<TopicItemRowProps>(
       return null;
     })();
 
-    // Identity-flavored icons the row owns (goal, PR marker, bot platform) — these
+    // Identity-flavored icons the row owns (goal, PR marker, bot platform, webhook) — these
     // keep the leading slot even in workspace mode, with the creator shrunk to
     // a corner badge.
     const identityIconNode = (() => {
@@ -575,8 +583,22 @@ const TopicItemRow = memo<TopicItemRowProps>(
       if (metadata?.bot?.platform) {
         const ProviderIcon = getPlatformIcon(metadata.bot!.platform);
         if (ProviderIcon) {
-          return <ProviderIcon color={cssVar.colorTextDescription} size={16} />;
+          return <ProviderIcon color={cssVar.colorTextDescription} size={ICON_SIZE.sm} />;
         }
+      }
+      if (trigger === TopicTrigger.Webhook) {
+        const label = t('management.filters.trigger.webhook');
+        return (
+          <Tooltip title={label}>
+            <span aria-label={label} className={styles.markerIcon}>
+              <Icon
+                icon={WebhookIcon}
+                size={'small'}
+                style={{ color: cssVar.colorTextDescription }}
+              />
+            </span>
+          </Tooltip>
+        );
       }
       return null;
     })();

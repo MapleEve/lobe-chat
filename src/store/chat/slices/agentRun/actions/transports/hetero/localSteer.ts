@@ -8,6 +8,7 @@ import { mergeQueuedMessages, type QueuedMessage } from '@/store/chat/slices/ope
 import { type ChatStore, useChatStore } from '@/store/chat/store';
 
 import { getFollowUpMode } from '../../lifecycle/followUpMode';
+import { leadingSteerCount } from '../../lifecycle/queuedFollowUpMode';
 import { watchSteerRestart } from '../../lifecycle/steerRestart';
 import { canSteerClientRun } from '../client/clientSteer';
 
@@ -38,6 +39,7 @@ export interface SteerConfirmation {
 }
 
 export interface LocalSteerOptions {
+  canWithdraw?: boolean;
   context: ConversationContext;
   /** Queue key the run's follow-ups wait under. */
   contextKey: string;
@@ -95,6 +97,11 @@ interface PendingSteer {
  * write itself failed with an unknown outcome it stays in the tray, marked,
  * and is never sent again on its own.
  */
+const withdrawers = new Map<string, () => Promise<boolean>>();
+
+export const withdrawLocalSteer = (messageId: string): Promise<boolean> =>
+  withdrawers.get(messageId)?.() ?? Promise.resolve(false);
+
 export const createLocalSteer = (options: LocalSteerOptions) => {
   const { context, contextKey, get, ipcSessionId, operationId } = options;
   let pending: PendingSteer | undefined;
@@ -117,10 +124,10 @@ export const createLocalSteer = (options: LocalSteerOptions) => {
 
   const pump = async () => {
     if (stopped || pending || pumping || options.isWaitingForUser()) return;
-    // Queue chosen meanwhile: what waits now goes once the run ends.
-    if (getFollowUpMode() !== 'steer') return;
+    // A head sent (or, unmarked, now set) to Queue: it and what follows go once the run ends.
+    if (!hasJoinable()) return;
     if (!options.isReady()) {
-      if (hasJoinable()) startupTimer ??= setTimeout(retryAfterStartup, STARTUP_RETRY_MS);
+      startupTimer ??= setTimeout(retryAfterStartup, STARTUP_RETRY_MS);
       return;
     }
     // Taking from the queue notifies its subscribers, this pump among them.
@@ -138,10 +145,7 @@ export const createLocalSteer = (options: LocalSteerOptions) => {
   /** How many queued messages, from the head, can join a running turn. */
   const joinableCount = () => {
     const queue = get().queuedMessages[contextKey] ?? [];
-    const firstHeld = queue.findIndex(
-      (message) => !canSteerClientRun(message) || !!message.localSteer,
-    );
-    return firstHeld === -1 ? queue.length : firstHeld;
+    return leadingSteerCount(queue, (message) => canSteerClientRun(message) && !message.localSteer);
   };
   const hasJoinable = () => joinableCount() > 0;
 
@@ -174,6 +178,7 @@ export const createLocalSteer = (options: LocalSteerOptions) => {
         editorData: merged.editorData,
         id: steer.messageId,
         interruptMode: 'soft',
+        followUpMode: 'steer',
         localSteer: 'delivering',
       },
     ]);
@@ -210,6 +215,10 @@ export const createLocalSteer = (options: LocalSteerOptions) => {
     if (status === 'accepted') {
       steer.state = 'written';
       log('[%s] Steered %d messages as %s', operationId, taken.length, steer.messageId);
+      if (options.canWithdraw) {
+        withdrawers.set(steer.messageId, () => withdraw(steer));
+        get().updateQueuedMessage(contextKey, steer.messageId, { localSteerWithdrawable: true });
+      }
       return false;
     }
     // Refused: the session takes no input now, so it and the rest wait for the
@@ -223,6 +232,20 @@ export const createLocalSteer = (options: LocalSteerOptions) => {
 
   const schedule = () => {
     pump().catch((error) => console.error('[localSteer] steer failed:', error));
+  };
+
+  const withdraw = async (steer: PendingSteer): Promise<boolean> => {
+    if (pending !== steer || steer.state !== 'written') return false;
+    const { status } = await heterogeneousAgentService.cancelSteer({
+      messageId: steer.messageId,
+      sessionId: ipcSessionId,
+    });
+    if (status !== 'cancelled' || pending !== steer) return false;
+    pending = undefined;
+    withdrawers.delete(steer.messageId);
+    get().removeQueuedMessage(contextKey, steer.messageId);
+    schedule();
+    return true;
   };
 
   const unsubscribe = options.subscribe(schedule);
@@ -243,6 +266,7 @@ export const createLocalSteer = (options: LocalSteerOptions) => {
     if (!matches) return false;
 
     pending = undefined;
+    withdrawers.delete(steer.messageId);
     const message = {
       agentId: context.agentId,
       content: steer.content,
@@ -285,6 +309,7 @@ export const createLocalSteer = (options: LocalSteerOptions) => {
     unsubscribe();
     const steer = pending;
     pending = undefined;
+    if (steer) withdrawers.delete(steer.messageId);
     if (steer?.state === 'written') giveBack(steer);
     // Still being written: it may have reached the agent, so it is never sent
     // again on its own unless the write comes back refused.
@@ -323,13 +348,20 @@ export const startLocalSteer = (
   // Claude Code keeps its input open in every mode, but a run takes messages
   // mid-run only when started in Steer (the SDK session replays what it reads
   // only then, which is how a steer is confirmed), so a run started in Queue
-  // mode stays queued. Codex app-server and Pi can take one at any point: their
-  // pump checks the mode before each delivery, so switching to Steer applies.
-  if (options.agentType === 'claude-code' && mode !== 'steer') return;
+  // mode cannot steer: a follow-up sent to steer anyway (Cmd/Ctrl+Enter) waits
+  // for the run end, or restarts it, as behind any agent that can't steer.
+  // Codex app-server and Pi can take one at any point: their pump checks each
+  // message's behavior before each delivery, so a switch to Steer applies.
+  if (options.agentType === 'claude-code' && mode !== 'steer') {
+    get().updateOperationMetadata(operationId, { steerUnsupported: true });
+    void watchSteerRestart({ context, contextKey, get, operationId });
+    return;
+  }
 
   get().updateOperationMetadata(operationId, { liveSteer: true });
   return createLocalSteer({
     ...options,
+    canWithdraw: options.agentType === 'claude-code',
     subscribe: (listener) =>
       useChatStore.subscribe((state, prev) => {
         if (state.queuedMessages[contextKey] !== prev.queuedMessages[contextKey]) listener();

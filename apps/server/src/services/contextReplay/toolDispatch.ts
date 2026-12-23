@@ -1,11 +1,13 @@
 import { getAgentRuntimeConfig } from '@lobechat/builtin-agents';
 import { builtinTools } from '@lobechat/builtin-tools';
+import type { LobeToolManifest } from '@lobechat/context-engine';
 import { assertToolDispatchPolicy } from '@lobechat/mecha';
 import type { ContextReplayExecutionBinding } from '@lobechat/types';
 import { getOptedInPluginIds, resolveAgentAgencyConfig } from '@lobechat/types';
 
 import { AgentModel } from '@/database/models/agent';
 import { TopicModel } from '@/database/models/topic';
+import type { TopicItem } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
 import { assertCanUseConversationTargets } from '@/server/routers/lambda/_helpers/conversationResourceGuard';
 import {
@@ -17,6 +19,11 @@ interface ToolPolicyContext {
   agentId: string;
   db: LobeChatDatabase;
   includeShareVisitor?: boolean;
+  /**
+   * Shared topic read already made in this request with the same user,
+   * workspace and share-visitor scope as this policy check.
+   */
+  topic?: () => Promise<TopicItem | undefined>;
   topicId?: string;
   userId: string;
   workspaceId?: string;
@@ -27,9 +34,11 @@ const loadPolicy = async (input: ToolPolicyContext) => {
   const [policy, topic] = await Promise.all([
     new AgentModel(input.db, input.userId, input.workspaceId).getAgentToolPolicy(input.agentId),
     input.topicId
-      ? new TopicModel(input.db, input.userId, input.workspaceId, undefined, {
-          includeShareVisitor: input.includeShareVisitor,
-        }).findById(input.topicId)
+      ? input.topic
+        ? input.topic()
+        : new TopicModel(input.db, input.userId, input.workspaceId, undefined, {
+            includeShareVisitor: input.includeShareVisitor,
+          }).findById(input.topicId)
       : undefined,
   ]);
   if (!policy || (input.topicId && !topic)) throw new Error('Conversation is no longer available');
@@ -45,9 +54,13 @@ const loadPolicy = async (input: ToolPolicyContext) => {
   });
   return { policy: { ...policy, agencyConfig }, topic };
 };
-const bindingOf = ({ policy, topic }: Awaited<ReturnType<typeof loadPolicy>>) => ({
+const bindingOf = ({
+  policy,
+  topic,
+}: Awaited<ReturnType<typeof loadPolicy>>): ContextReplayExecutionBinding => ({
   topicDeviceId: topic?.metadata?.boundDeviceId ?? null,
   agentDeviceId: policy.agencyConfig?.boundDeviceId ?? null,
+  executionTarget: policy.agencyConfig?.executionTarget ?? null,
 });
 export const getCurrentExecutionBinding = async (input: ToolPolicyContext) =>
   bindingOf(await loadPolicy(input));
@@ -68,6 +81,7 @@ const withBuiltinRuntimePlugins = (policy: { plugins?: unknown; slug?: string | 
 export const assertCurrentToolDispatch = async (
   input: ToolPolicyContext & {
     apiName: string;
+    credentialKeys?: string[];
     expectedBinding?: ContextReplayExecutionBinding;
     expectedDeviceId?: string;
     grantedToolIds?: string[];
@@ -82,8 +96,38 @@ export const assertCurrentToolDispatch = async (
     executionTarget: policy.agencyConfig?.executionTarget,
     plugins: withBuiltinRuntimePlugins(policy),
     conversationMode: topic?.metadata?.conversationMode,
-    currentDeviceId: topic?.metadata?.boundDeviceId ?? policy.agencyConfig?.boundDeviceId,
+    // Device and environment changes are judged against the binding this run
+    // started under (`expectedBinding`), never against the run's routed device.
     currentBinding: bindingOf(loaded),
     manifest: builtinTools.find((tool) => tool.identifier === input.identifier)?.manifest,
   });
+};
+
+/**
+ * The dispatch check of {@link assertCurrentToolDispatch} as a predicate over many tools, with
+ * the agent's policy read once: what a caller lists for a conversation must be what it may run.
+ */
+export const createToolDispatchFilter = async (
+  input: ToolPolicyContext & { grantedToolIds?: string[] },
+) => {
+  const loaded = await loadPolicy(input);
+  const { policy, topic } = loaded;
+  const plugins = withBuiltinRuntimePlugins(policy);
+  const currentBinding = bindingOf(loaded);
+  return (tool: { apiName: string; identifier: string; manifest?: LobeToolManifest }) => {
+    try {
+      assertToolDispatchPolicy({
+        ...tool,
+        chatConfig: policy.chatConfig,
+        conversationMode: topic?.metadata?.conversationMode,
+        currentBinding,
+        executionTarget: policy.agencyConfig?.executionTarget,
+        grantedToolIds: input.grantedToolIds,
+        plugins,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
 };

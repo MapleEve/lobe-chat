@@ -20,6 +20,7 @@ import { z } from 'zod';
 import { managedDeviceProvider } from '@/business/server/managedDevice';
 import { getTopicDeviceId, TopicModel } from '@/database/models/topic';
 import { UserModel } from '@/database/models/user';
+import { DeviceDeletionRepository } from '@/database/repositories/deviceDeletion';
 import { router } from '@/libs/trpc/lambda';
 import { probeAgentRunRuntimes } from '@/server/services/aiAgent/pipeline/codexDeviceRuntime';
 import { type DeviceAttachment, deviceGateway } from '@/server/services/deviceGateway';
@@ -355,6 +356,7 @@ export const registryRouter = router({
           managedPhase: isManagedCloudDevice(d) ? phases[d.deviceId] : undefined,
           metadata: d.metadata,
           online: channels.length > 0,
+          ownedByCaller: d.userId === ctx.userId,
           platform: d.platform ?? live?.platform ?? null,
           registered: true,
           scope,
@@ -395,6 +397,9 @@ export const registryRouter = router({
           identitySource: null,
           lastSeen: channels[0]?.connectedAt ?? new Date().toISOString(),
           online: true,
+          // Ghosts only survive in the personal pool (workspace presence must
+          // be backed by a row), and a personal socket is always the caller's.
+          ownedByCaller: scope === 'personal',
           platform: channels[0]?.platform ?? null,
           registered: false,
           scope,
@@ -463,7 +468,11 @@ export const registryRouter = router({
   removeDevice: deviceProcedure
     .input(z.object({ deviceId: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      const removed = await ctx.deviceModel.delete(input.deviceId);
+      const removed = await new DeviceDeletionRepository(
+        ctx.serverDB,
+        ctx.userId,
+        ctx.workspaceId ?? undefined,
+      ).deletePersonalDevice(input.deviceId);
       await reportManagedDevicesRemoved(removed);
       return { success: true };
     }),

@@ -471,7 +471,7 @@ describe('AiAgentService.execAgent - device auto-activation', () => {
     });
   });
 
-  describe('executionTarget gating (none / sandbox never route to a device)', () => {
+  describe('executionTarget gating (sandbox never routes to a device; none falls back to auto)', () => {
     const overrideAgencyConfig = async (agencyConfig: Record<string, unknown>) => {
       const { AgentService } = await import('@/server/services/agent');
       vi.mocked(AgentService).mockImplementation(function () {
@@ -482,8 +482,8 @@ describe('AiAgentService.execAgent - device auto-activation', () => {
       service = new AiAgentService(mockDb, userId);
     };
 
-    it('should NOT auto-activate the single online device when executionTarget is none', async () => {
-      // regression: 无设备 used to be bypassed by single-device auto-activation
+    it('should auto-activate the single online device when a stored none falls back to auto', async () => {
+      // a built-in agent never holds `none`: an older client's saved value runs as auto
       mockDeviceProxy.isConfigured = true;
       mockDeviceProxy.queryDeviceList.mockResolvedValue([onlineDevice]);
       await overrideAgencyConfig({ executionTarget: 'none' });
@@ -491,10 +491,10 @@ describe('AiAgentService.execAgent - device auto-activation', () => {
       await service.execAgent({ agentId: 'agent-1', prompt: 'List my files' });
 
       const createOpArgs = mockCreateOperation.mock.calls[0][0];
-      expect(createOpArgs.activeDeviceId).toBeUndefined();
+      expect(createOpArgs.activeDeviceId).toBe('device-001');
     });
 
-    it('should NOT activate a bound online device when executionTarget is none', async () => {
+    it('should activate the online device for a stored none with a leftover binding', async () => {
       mockDeviceProxy.isConfigured = true;
       mockDeviceProxy.queryDeviceList.mockResolvedValue([onlineDevice]);
       await overrideAgencyConfig({ boundDeviceId: 'device-001', executionTarget: 'none' });
@@ -502,7 +502,7 @@ describe('AiAgentService.execAgent - device auto-activation', () => {
       await service.execAgent({ agentId: 'agent-1', prompt: 'List my files' });
 
       const createOpArgs = mockCreateOperation.mock.calls[0][0];
-      expect(createOpArgs.activeDeviceId).toBeUndefined();
+      expect(createOpArgs.activeDeviceId).toBe('device-001');
     });
 
     it('should NOT activate any device when executionTarget is sandbox', async () => {
@@ -868,29 +868,35 @@ describe('AiAgentService.execAgent - device auto-activation', () => {
       expect(createOpArgs.activeDeviceId).toBe('device-001');
     });
 
-    // The Project tool's switchRunner records a folder mid-turn; the next turn
-    // a user message opens moves there before resolving where it runs.
-    it('moves to a pending project folder before routing the next turn', async () => {
+    // switchRunner / switchToPersonalDevice record a target mid-turn; the next
+    // turn a user message opens moves there before resolving where it runs.
+    const personalMove = { deviceId: 'device-002', path: '/o', userId: 'u' };
+    it.each([
+      [{ pendingProjectWorkingDirectoryId: 'dir-2' }, 'dir-2'],
+      [{ pendingPersonalDeviceMove: personalMove }, null],
+    ])('moves to a pending target before routing the next turn (%o)', async (pending, dirId) => {
       mockDeviceProxy.isConfigured = true;
       mockDeviceProxy.queryDeviceList.mockResolvedValue([onlineDevice, onlineDevice2]);
       topicMock.findById.mockResolvedValue({
         id: 'topic-1',
-        metadata: { boundDeviceId: 'device-001', pendingProjectWorkingDirectoryId: 'dir-2' },
+        metadata: { boundDeviceId: 'device-001', ...pending },
         projectId: 'project-1',
         projectWorkingDirectoryId: 'dir-1',
       });
       mockApplyPendingTopicMove.mockResolvedValueOnce({
+        agentId: 'agent-1',
         id: 'topic-1',
-        metadata: { boundDeviceId: 'device-002', workingDirectory: '/other' },
+        metadata: { boundDeviceId: 'device-002', deviceBindingPinned: !dirId },
         projectId: 'project-1',
-        projectWorkingDirectoryId: 'dir-2',
+        projectWorkingDirectoryId: dirId,
       });
-      mockResolveProjectDirectoryForTopic.mockResolvedValueOnce({
-        deviceId: 'device-002',
-        path: '/other',
-        permission: 'readWrite',
-        platform: 'darwin',
-      });
+      if (dirId)
+        mockResolveProjectDirectoryForTopic.mockResolvedValueOnce({
+          deviceId: 'device-002',
+          path: '/other',
+          permission: 'readWrite',
+          platform: 'darwin',
+        });
 
       await service.execAgent({
         agentId: 'agent-1',

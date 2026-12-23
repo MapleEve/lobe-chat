@@ -65,6 +65,7 @@ export class MessageModel {
   countApproximate: MessageAnalyticsQueries['countApproximate'];
   countGroupByTopic: MessageAnalyticsQueries['countGroupByTopic'];
   topicMessageStats: MessageAnalyticsQueries['topicMessageStats'];
+  topicStatsFromCounts: MessageAnalyticsQueries['topicStatsFromCounts'];
   hasTopicMessages: MessageAnalyticsQueries['hasTopicMessages'];
   findFirstAssistantInTopic: MessageAnalyticsQueries['findFirstAssistantInTopic'];
   countWords: MessageAnalyticsQueries['countWords'];
@@ -95,6 +96,7 @@ export class MessageModel {
   listMessagePluginsByIds: MessagePluginStore['listMessagePluginsByIds'];
   getInterventionSnapshot: MessagePluginStore['getInterventionSnapshot'];
   findToolMessageIdByToolCallId: MessagePluginStore['findToolMessageIdByToolCallId'];
+  findMessagePluginByToolCallId: MessagePluginStore['findMessagePluginByToolCallId'];
 
   updateToolMessage: MessageToolMutations['updateToolMessage'];
   updateToolArguments: MessageToolMutations['updateToolArguments'];
@@ -188,6 +190,7 @@ export class MessageModel {
     this.countApproximate = analytics.countApproximate;
     this.countGroupByTopic = analytics.countGroupByTopic;
     this.topicMessageStats = analytics.topicMessageStats;
+    this.topicStatsFromCounts = analytics.topicStatsFromCounts;
     this.hasTopicMessages = analytics.hasTopicMessages;
     this.findFirstAssistantInTopic = analytics.findFirstAssistantInTopic;
     this.countWords = analytics.countWords;
@@ -219,6 +222,7 @@ export class MessageModel {
     this.listMessagePluginsByIds = plugins.listMessagePluginsByIds;
     this.getInterventionSnapshot = plugins.getInterventionSnapshot;
     this.findToolMessageIdByToolCallId = plugins.findToolMessageIdByToolCallId;
+    this.findMessagePluginByToolCallId = plugins.findMessagePluginByToolCallId;
     this.updateToolMessage = tools.updateToolMessage;
     this.updateToolArguments = tools.updateToolArguments;
     this.listBackgroundSubAgentCalls = backgroundSubAgents.listBackgroundSubAgentCalls;
@@ -268,7 +272,8 @@ export class MessageModel {
   };
 }
 
-export { HumanApprovalAlreadyResolvedError } from './plugin';
+export { HumanApprovalAlreadyResolvedError, HumanApprovalTargetNotFoundError } from './plugin';
+export { MessageRowCache } from './rowCache';
 export type {
   MessageKeywordSearchItem,
   MessageKeywordSearchParams,

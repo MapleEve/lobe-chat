@@ -10,7 +10,7 @@ import { deviceService } from '@/services/device';
 
 import {
   buildConnectAgentConfig,
-  buildPlatformAgencyConfig,
+  buildExternalAgencyConfig,
   getConnectableProvider,
 } from './providers';
 import { scanLocal, useAgentScan } from './useAgentScan';
@@ -101,20 +101,30 @@ describe('scanLocal', () => {
   });
 });
 
-describe('buildPlatformAgencyConfig', () => {
+describe('buildExternalAgencyConfig', () => {
   it('uses the default local target without binding a device for this computer', () => {
-    expect(buildPlatformAgencyConfig('openclaw', { kind: 'local' })).toEqual({
+    expect(buildExternalAgencyConfig('openclaw', { kind: 'local' })).toEqual({
       heterogeneousProvider: { type: 'openclaw' },
     });
   });
 
   it('binds a selected remote device explicitly', () => {
     expect(
-      buildPlatformAgencyConfig('hermes', { deviceId: 'remote-device', kind: 'device' }),
+      buildExternalAgencyConfig('hermes', { deviceId: 'remote-device', kind: 'device' }),
     ).toEqual({
       boundDeviceId: 'remote-device',
       executionTarget: 'device',
       heterogeneousProvider: { type: 'hermes' },
+    });
+  });
+
+  it('names a registered external agent by its registry id, never by a command', () => {
+    expect(
+      buildExternalAgencyConfig('external', { deviceId: 'remote-device', kind: 'device' }, 'dot'),
+    ).toEqual({
+      boundDeviceId: 'remote-device',
+      executionTarget: 'device',
+      heterogeneousProvider: { externalAgentId: 'dot', type: 'external' },
     });
   });
 });
@@ -129,7 +139,9 @@ describe('buildConnectAgentConfig', () => {
       provider: 'deepseek-harness',
       title: 'DeepSeek Harness',
     });
-    expect(config.agencyConfig.heterogeneousProvider.command).toBeUndefined();
+    expect(
+      (config.agencyConfig.heterogeneousProvider as { command?: string }).command,
+    ).toBeUndefined();
   });
 
   it('stores a customized label as the personal name without overwriting the platform profile', () => {
@@ -188,7 +200,7 @@ describe('useAgentScan', () => {
     };
     const online = Promise.withResolvers<DeviceListItem[]>();
     refreshDevices.mockReturnValueOnce(online.promise);
-    scanAgents.mockResolvedValue({ agents: {} });
+    scanAgents.mockResolvedValue({ agents: {}, externalAgents: [] });
 
     const { result } = renderHook(() => useAgentScan({ device: sleeping, kind: 'device' }), {
       wrapper,
@@ -203,7 +215,9 @@ describe('useAgentScan', () => {
     expect(result.current.state.status).toBe('scanning');
     expect(scanAgents).not.toHaveBeenCalled();
     online.resolve([{ ...sleeping, online: true }]);
-    await waitFor(() => expect(result.current.state).toEqual({ agents: {}, status: 'success' }));
+    await waitFor(() =>
+      expect(result.current.state).toEqual({ agents: {}, externalAgents: [], status: 'success' }),
+    );
     expect(scanAgents).toHaveBeenCalledWith({ deviceId: device.deviceId });
   });
 

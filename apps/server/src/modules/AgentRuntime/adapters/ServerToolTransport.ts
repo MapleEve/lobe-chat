@@ -14,6 +14,8 @@ import {
   selectUserInterventionConfig,
 } from '@lobechat/agent-runtime';
 import { AgentDocumentsIdentifier } from '@lobechat/builtin-tool-agent-documents';
+import { isSkillsIdentifier } from '@lobechat/builtin-tool-skills';
+import { getToolCredentialKeys } from '@lobechat/mecha';
 import { SpanStatusCode } from '@lobechat/observability-otel/api';
 import {
   buildExecuteToolAttributes,
@@ -202,6 +204,7 @@ export class ServerToolTransport implements ToolTransport {
           topicId: this.ctx.topicId ?? context.state.origin.topicId,
           identifier: chatToolPayload.identifier,
           apiName: chatToolPayload.apiName,
+          credentialKeys: getToolCredentialKeys(chatToolPayload),
           expectedDeviceId: resolveRunActiveDeviceId(context.state),
           expectedBinding: context.state.binding?.executionBinding,
           grantedToolIds,
@@ -313,8 +316,10 @@ export class ServerToolTransport implements ToolTransport {
           () =>
             toolExecutionService.executeTool(chatToolPayload, {
               abortSignal: context.abortSignal,
+              acceptsImageToolErrorCard: context.state.host?.acceptsImageToolErrorCard === true,
               activatedSkills: context.activatedSkills as any,
               activeDeviceId: resolveRunActiveDeviceId(context.state),
+              executionBinding: context.state.binding?.executionBinding,
               agentFiles: resolveRunAgentFiles(
                 context.state,
                 resolveRunActiveDeviceId(context.state),
@@ -455,7 +460,7 @@ export class ServerToolTransport implements ToolTransport {
       // raw payload in the state. An allowed result goes on as executed; the
       // run renders the real block itself once it is through
       // (`applyAgentFileDiscovery`), deduped across the batch.
-      const skillsToolAvailable = enabledToolIds.includes('lobe-skills');
+      const skillsToolAvailable = enabledToolIds.some(isSkillsIdentifier);
       const reviewedResult = previewAgentFileDiscovery(resultWithExecutionTime, {
         skillsToolAvailable,
       });
@@ -520,6 +525,7 @@ export class ServerToolTransport implements ToolTransport {
         ? controlled.result
         : await archiveRuntimeToolResult(resultWithExecutionTime, {
             agentId: context.state.origin?.agentId,
+            apiName: chatToolPayload.apiName,
             canReadArchive: enabledToolIds.includes(AgentDocumentsIdentifier),
             identifier: chatToolPayload.identifier,
             limit: context.toolResultMaxLength,

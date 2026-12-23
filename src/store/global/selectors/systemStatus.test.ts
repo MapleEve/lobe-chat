@@ -10,7 +10,11 @@ import {
   MODEL_DETAIL_PANEL_EXPANDABLE_KEYS,
 } from '../initialState';
 import {
+  applyChannelsHiddenByDefault,
+  applyGenerationInMoreByDefault,
+  CHANNELS_HIDDEN_BY_DEFAULT,
   DEFAULT_SIDEBAR_ITEMS,
+  GENERATION_IN_MORE_BY_DEFAULT,
   readOverridableField,
   reorderSidebarItems,
   routeOverlayWrites,
@@ -243,9 +247,40 @@ describe('systemStatusSelectors', () => {
     });
   });
 
+  describe('scheduledTaskViewMode', () => {
+    it('should open the scheduled tab on its list by default', () => {
+      expect(systemStatusSelectors.scheduledTaskViewMode(initialState)).toBe('list');
+    });
+
+    it('should ignore the pre-rename field that persisted the old calendar default', () => {
+      const s: GlobalState = {
+        ...initialState,
+        status: {
+          ...initialState.status,
+          scheduledTaskView: undefined,
+          ...({ scheduledTaskViewMode: 'calendar' } as object),
+        },
+      };
+
+      expect(systemStatusSelectors.scheduledTaskViewMode(s)).toBe('list');
+    });
+
+    it('should restore a picked calendar', () => {
+      const s: GlobalState = {
+        ...initialState,
+        status: { ...initialState.status, scheduledTaskView: 'calendar' },
+      };
+
+      expect(systemStatusSelectors.scheduledTaskViewMode(s)).toBe('calendar');
+    });
+  });
+
   describe('sidebarItems', () => {
     it('should return DEFAULT_SIDEBAR_ITEMS when no data is set', () => {
       expect(systemStatusSelectors.sidebarItems(null)(initialState)).toEqual(DEFAULT_SIDEBAR_ITEMS);
+      expect(DEFAULT_SIDEBAR_ITEMS.indexOf('recents')).toBe(
+        DEFAULT_SIDEBAR_ITEMS.indexOf('agent') + 1,
+      );
     });
 
     it('should re-anchor the spacer immediately after the accordion block', () => {
@@ -266,11 +301,11 @@ describe('systemStatusSelectors', () => {
         status: { sidebarItems: stored },
       });
       expect(systemStatusSelectors.sidebarItems(null)(s)).toEqual([
-        // Defaults missing from a saved layout (here the newer `project`,
-        // `goals` and `favorites`) are backfilled.
+        // Defaults missing from a saved layout (here the newer `goals` and
+        // `favorites`) are backfilled; Projects join the block right above Agents.
         'goals',
-        'project',
         'favorites',
+        'project',
         'agent',
         'channels',
         'recents',
@@ -305,11 +340,22 @@ describe('systemStatusSelectors', () => {
       });
       // The former Private section is merged into Agents; Channels, saved
       // before they joined the layout, keep their spot right below Agents.
-      expect(systemStatusSelectors.sidebarItems(null)(s)).toEqual(
-        stored
-          .filter((key) => key !== 'private' && key !== 'memory')
-          .flatMap((key) => (key === 'agent' ? ['agent', 'channels'] : [key])),
-      );
+      // Projects, saved as a link, move into the block right above Agents.
+      expect(systemStatusSelectors.sidebarItems(null)(s)).toEqual([
+        'pages',
+        'goals',
+        'dashboard',
+        'favorites',
+        'recents',
+        'project',
+        'agent',
+        'channels',
+        SIDEBAR_SPACER_ID,
+        'image',
+        'tasks',
+        'community',
+        'resource',
+      ]);
     });
 
     it('should re-anchor the spacer when stored above the accordion', () => {
@@ -334,12 +380,12 @@ describe('systemStatusSelectors', () => {
         'tasks',
         'pages',
         'goals',
-        'project',
         'resource',
         'image',
         'community',
         'favorites',
         'recents',
+        'project',
         'agent',
         'channels',
         SIDEBAR_SPACER_ID,
@@ -366,9 +412,7 @@ describe('systemStatusSelectors', () => {
       });
       expect(systemStatusSelectors.sidebarItems(null)(s)).toEqual([
         'tasks',
-        // Projects left the accordion for a link, so a saved layout lifts it below Goals.
         'goals',
-        'project',
         'dashboard',
         'resource',
         // Untouched former bottom links move above the accordion.
@@ -376,6 +420,8 @@ describe('systemStatusSelectors', () => {
         'community',
         'favorites',
         'recents',
+        // Projects saved inside the block keep their spot there.
+        'project',
         'agent',
         'channels',
         SIDEBAR_SPACER_ID,
@@ -422,10 +468,11 @@ describe('systemStatusSelectors', () => {
       expect(items.slice(items.indexOf(SIDEBAR_SPACER_ID) + 1)).toEqual([]);
       // They land in default order, below the links that lead the list.
       expect(items.indexOf('tasks')).toBeLessThan(items.indexOf('resource'));
-      expect(items.indexOf('project')).toBeLessThan(items.indexOf('image'));
       expect(items.indexOf('resource')).toBeLessThan(items.indexOf('image'));
       expect(items.indexOf('image')).toBeLessThan(items.indexOf('community'));
       expect(items.indexOf('community')).toBeLessThan(firstSection);
+      // Projects are a section now, right above Agents.
+      expect(items.indexOf('project')).toBe(items.indexOf('agent') - 1);
     });
 
     it('should keep Generation and Plugins pinned at the bottom once saved that way', () => {
@@ -448,7 +495,7 @@ describe('systemStatusSelectors', () => {
       expect(items).not.toContain('memory');
     });
 
-    it('should lift projects above the accordion when tasks sit below the spacer', () => {
+    it('should keep projects where the user placed them inside the accordion', () => {
       const stored = [
         'goals',
         'favorites',
@@ -463,11 +510,17 @@ describe('systemStatusSelectors', () => {
         status: { sidebarItems: stored },
       });
       const items = systemStatusSelectors.sidebarItems(null)(s);
-      expect(items.slice(0, 2)).toEqual(['goals', 'project']);
-      expect(items.indexOf('project')).toBeLessThan(items.indexOf('favorites'));
+      const spacerIdx = items.indexOf(SIDEBAR_SPACER_ID);
+      expect(items.slice(spacerIdx - 5, spacerIdx)).toEqual([
+        'favorites',
+        'project',
+        'recents',
+        'agent',
+        'channels',
+      ]);
     });
 
-    it('should keep projects where the user moved them outside the accordion', () => {
+    it('should move projects saved outside the accordion into the block above Agents', () => {
       const stored = [
         'tasks',
         'goals',
@@ -485,13 +538,16 @@ describe('systemStatusSelectors', () => {
       const s: GlobalState = merge(initialState, {
         status: { sidebarItems: stored },
       });
-      // The former Private section is merged into Agents; Channels, saved
-      // before they joined the layout, keep their spot right below Agents.
-      expect(systemStatusSelectors.sidebarItems(null)(s)).toEqual(
-        stored
-          .filter((key) => key !== 'private' && key !== 'memory')
-          .flatMap((key) => (key === 'agent' ? ['agent', 'channels'] : [key])),
-      );
+      const items = systemStatusSelectors.sidebarItems(null)(s);
+      const spacerIdx = items.indexOf(SIDEBAR_SPACER_ID);
+      expect(items.slice(spacerIdx - 5, spacerIdx)).toEqual([
+        'favorites',
+        'recents',
+        'project',
+        'agent',
+        'channels',
+      ]);
+      expect(items.filter((key) => key === 'project')).toHaveLength(1);
     });
 
     it('should slot missing top-group defaults before the accordion block', () => {
@@ -507,12 +563,17 @@ describe('systemStatusSelectors', () => {
       expect(items).not.toContain('memory');
       // accordion block is flush against the spacer, in stored order, with
       // Channels kept right below Agents
-      expect(items.slice(spacerIdx - 3, spacerIdx)).toEqual(['agent', 'channels', 'recents']);
+      expect(items.slice(spacerIdx - 4, spacerIdx)).toEqual([
+        'project',
+        'agent',
+        'channels',
+        'recents',
+      ]);
       // missing top-group defaults slot in just before the accordion
-      expect(items.indexOf('tasks')).toBeLessThan(spacerIdx - 3);
-      expect(items.indexOf('project')).toBe(items.indexOf('goals') + 1);
-      expect(items.indexOf('resource')).toBeLessThan(spacerIdx - 3);
-      expect(items.indexOf('image')).toBeLessThan(spacerIdx - 3);
+      expect(items.indexOf('tasks')).toBeLessThan(spacerIdx - 4);
+      expect(items.indexOf('project')).toBe(items.indexOf('agent') - 1);
+      expect(items.indexOf('resource')).toBeLessThan(spacerIdx - 4);
+      expect(items.indexOf('image')).toBeLessThan(spacerIdx - 4);
       // Pages live in Docs now; the retired entry is not backfilled
       expect(items).not.toContain('pages');
     });
@@ -523,10 +584,11 @@ describe('systemStatusSelectors', () => {
       });
       const items = systemStatusSelectors.sidebarItems(null)(s);
       const spacerIdx = items.indexOf(SIDEBAR_SPACER_ID);
-      expect(items.slice(spacerIdx - 4, spacerIdx)).toEqual([
+      expect(items.slice(spacerIdx - 5, spacerIdx)).toEqual([
         'channels',
         'favorites',
         'recents',
+        'project',
         'agent',
       ]);
       expect(items.filter((key) => key === 'channels')).toHaveLength(1);
@@ -542,11 +604,11 @@ describe('systemStatusSelectors', () => {
       expect(items).toEqual([
         'tasks',
         'goals',
-        'project',
         'resource',
         'image',
         'community',
         'favorites',
+        'project',
         'agent',
         'channels',
         'recents',
@@ -563,12 +625,12 @@ describe('systemStatusSelectors', () => {
       expect(items).toEqual([
         'tasks',
         'goals',
-        'project',
         'resource',
         'image',
         'community',
         'favorites',
         'recents',
+        'project',
         'agent',
         'channels',
         SIDEBAR_SPACER_ID,
@@ -806,6 +868,10 @@ describe('systemStatusSelectors', () => {
       it('hiddenSidebarSections prefers overlay in workspace mode', () => {
         expect(systemStatusSelectors.hiddenSidebarSections('ws-1')(stateWithOverlay)).toEqual([
           'recents',
+          'channels',
+          CHANNELS_HIDDEN_BY_DEFAULT,
+          'image',
+          GENERATION_IN_MORE_BY_DEFAULT,
         ]);
       });
 
@@ -826,14 +892,25 @@ describe('systemStatusSelectors', () => {
         const s: GlobalState = merge(initialState, {
           status: { hiddenSidebarSections: undefined, workspace: undefined },
         });
-        expect(systemStatusSelectors.hiddenSidebarSections('ws-1')(s)).toEqual(['recents']);
+        expect(systemStatusSelectors.hiddenSidebarSections('ws-1')(s)).toEqual([
+          'channels',
+          CHANNELS_HIDDEN_BY_DEFAULT,
+          'image',
+          GENERATION_IN_MORE_BY_DEFAULT,
+          'recents',
+        ]);
       });
 
-      it('keeps `recents` visible in personal mode by default', () => {
+      it('keeps `recents` visible in personal mode by default, with Channels hidden', () => {
         const s: GlobalState = merge(initialState, {
           status: { hiddenSidebarSections: undefined, workspace: undefined },
         });
-        expect(systemStatusSelectors.hiddenSidebarSections(null)(s)).toEqual([]);
+        expect(systemStatusSelectors.hiddenSidebarSections(null)(s)).toEqual([
+          'channels',
+          CHANNELS_HIDDEN_BY_DEFAULT,
+          'image',
+          GENERATION_IN_MORE_BY_DEFAULT,
+        ]);
       });
 
       it('layers workspace defaults on top of personal-mode hides when overlay is untouched', () => {
@@ -842,15 +919,76 @@ describe('systemStatusSelectors', () => {
         });
         expect(systemStatusSelectors.hiddenSidebarSections('ws-1')(s)).toEqual([
           'pages',
+          'channels',
+          CHANNELS_HIDDEN_BY_DEFAULT,
+          'image',
+          GENERATION_IN_MORE_BY_DEFAULT,
           'recents',
         ]);
       });
 
       it('respects an explicit empty overlay as "show everything in this workspace"', () => {
         const s: GlobalState = merge(initialState, {
-          status: { hiddenSidebarSections: ['recents'], workspace: { hiddenSidebarSections: [] } },
+          status: {
+            hiddenSidebarSections: ['recents'],
+            workspace: {
+              hiddenSidebarSections: [CHANNELS_HIDDEN_BY_DEFAULT, GENERATION_IN_MORE_BY_DEFAULT],
+            },
+          },
         });
-        expect(systemStatusSelectors.hiddenSidebarSections('ws-1')(s)).toEqual([]);
+        expect(systemStatusSelectors.hiddenSidebarSections('ws-1')(s)).toEqual([
+          CHANNELS_HIDDEN_BY_DEFAULT,
+          GENERATION_IN_MORE_BY_DEFAULT,
+        ]);
+      });
+    });
+
+    // Channels start hidden; a list saved before that rule hides them once, and the marker
+    // keeps a later "show Channels" from being undone.
+    describe('applyChannelsHiddenByDefault', () => {
+      it('hides Channels in a list saved before the rule, including an empty one', () => {
+        expect(applyChannelsHiddenByDefault([])).toEqual(['channels', CHANNELS_HIDDEN_BY_DEFAULT]);
+        expect(applyChannelsHiddenByDefault(['recents', 'channels'])).toEqual([
+          'recents',
+          'channels',
+          CHANNELS_HIDDEN_BY_DEFAULT,
+        ]);
+      });
+
+      it('keeps Channels shown once the user turned them on', () => {
+        const shown = ['recents', CHANNELS_HIDDEN_BY_DEFAULT];
+        expect(applyChannelsHiddenByDefault(shown)).toBe(shown);
+      });
+
+      it('survives showing Channels through the sidebar toggle', () => {
+        const hidden = applyChannelsHiddenByDefault([]);
+        const shown = setSidebarSectionHidden(hidden, 'channels', false);
+        expect(applyChannelsHiddenByDefault(shown)).toEqual([CHANNELS_HIDDEN_BY_DEFAULT]);
+      });
+    });
+
+    // Generation moved into the "More" menu, which lists the hidden nav links. Lists saved
+    // before that move get it once; pinning Generation back must stick.
+    describe('applyGenerationInMoreByDefault', () => {
+      it('moves Generation into More in a list saved before the move', () => {
+        expect(applyGenerationInMoreByDefault([CHANNELS_HIDDEN_BY_DEFAULT])).toEqual([
+          CHANNELS_HIDDEN_BY_DEFAULT,
+          'image',
+          GENERATION_IN_MORE_BY_DEFAULT,
+        ]);
+      });
+
+      it('moves Generation for a stored personal list that predates the move', () => {
+        const s: GlobalState = merge(initialState, {
+          status: { hiddenSidebarSections: ['recents', CHANNELS_HIDDEN_BY_DEFAULT] },
+        });
+        expect(systemStatusSelectors.hiddenSidebarSections(null)(s)).toContain('image');
+      });
+
+      it('keeps Generation in the sidebar once the user pinned it back', () => {
+        const hidden = applyGenerationInMoreByDefault([]);
+        const pinned = setSidebarSectionHidden(hidden, 'image', false);
+        expect(applyGenerationInMoreByDefault(pinned)).toEqual([GENERATION_IN_MORE_BY_DEFAULT]);
       });
     });
 
@@ -922,6 +1060,19 @@ describe('systemStatusSelectors', () => {
       });
 
       expect(systemStatusSelectors.teamBoardAttentionCollapsed(s)).toBe(true);
+    });
+  });
+
+  describe('showDeviceGatewayIndicator', () => {
+    it('hides the title bar device gateway icon by default', () => {
+      expect(systemStatusSelectors.showDeviceGatewayIndicator(initialState)).toBe(false);
+      const legacy = merge(initialState, { status: { showDeviceGatewayIndicator: undefined } });
+      expect(systemStatusSelectors.showDeviceGatewayIndicator(legacy)).toBe(false);
+    });
+
+    it('shows it once the user turns it on', () => {
+      const s: GlobalState = merge(initialState, { status: { showDeviceGatewayIndicator: true } });
+      expect(systemStatusSelectors.showDeviceGatewayIndicator(s)).toBe(true);
     });
   });
 

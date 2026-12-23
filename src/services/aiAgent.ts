@@ -9,6 +9,7 @@ import type {
   ExecAgentClientIds,
   ExecAgentLlmExecutor,
   ExecAgentResult,
+  FollowUpBehavior,
   HeteroPermissionMode,
   PageSelection,
   ResumeClientLlmWaitResult,
@@ -29,6 +30,7 @@ export type { ExecAgentResult, ScheduleAgentRunParams, ScheduleAgentRunResult };
 /** Gateway stream features every run started from this client handles. */
 const streamFeatures = (): AgentStreamClientFeature[] => [
   'file_works',
+  'image_tool_error_card',
   'member_runtime_end',
   ...(workTypeOptIn().includeArtboardWorks ? ['artboard_works' as const] : []),
 ];
@@ -192,6 +194,8 @@ export interface ExecAgentTaskParams {
   /** Tool identifiers the user @-mentioned in this message; the server enables them for this run. */
   selectedToolIds?: string[];
   slug?: string;
+  /** The device the user sends from (desktop gateway id), for any target; see the server schema. */
+  sourceDeviceId?: string;
   /** The prompt was queued behind a running turn and renders as its continuation. */
   steer?: boolean;
   /**
@@ -380,6 +384,8 @@ class AiAgentService {
   async appendQueuedFollowUp(params: {
     /** Composer state to keep with it, so a reloaded page can show and resend it as typed. */
     composer?: { editorData?: Record<string, any>; filesPreview?: Record<string, any>[] };
+    /** The Follow-up behavior it was sent with, when not the user's setting. */
+    followUpMode?: FollowUpBehavior;
     id: string;
     request: QueuedFollowUpRequest;
   }) {
@@ -388,6 +394,7 @@ class AiAgentService {
 
     return await lambdaClient.agentSteerQueue.append.mutate({
       ...(params.composer && { composer: params.composer }),
+      ...(params.followUpMode && { followUpMode: params.followUpMode }),
       id: params.id,
       request: {
         clientProtocol,
@@ -404,7 +411,9 @@ class AiAgentService {
   }
 
   /** `removed: false` means the follow-up already left the queue to be delivered. */
-  async removeQueuedFollowUp(params: QueuedFollowUpSurface & { id: string }) {
+  async removeQueuedFollowUp(
+    params: QueuedFollowUpSurface & { cancelDelivery?: boolean; id: string },
+  ) {
     return await lambdaClient.agentSteerQueue.remove.mutate(params);
   }
 
@@ -533,7 +542,12 @@ class AiAgentService {
    * Tell a running server operation whether user messages are queued behind it,
    * so it hands the turn back at its next step boundary.
    */
-  async setQueuedMessages(params: { operationId: string; pending: boolean }) {
+  async setQueuedMessages(params: {
+    /** The Follow-up behavior the first queued message was sent with, if not the setting. */
+    followUpMode?: FollowUpBehavior;
+    operationId: string;
+    pending: boolean;
+  }) {
     return await lambdaClient.aiAgent.setQueuedMessages.mutate(params);
   }
 

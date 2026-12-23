@@ -406,7 +406,7 @@ export const ERROR_CODE_SPECS: SpecMap = {
     category: 'network',
     severity: 'warning',
     attribution: 'system',
-    httpStatus: 504,
+    httpStatus: 500,
     retryable: true,
     countAsFailure: false,
     description: 'Connection timeout / network drop talking to the provider.',
@@ -417,7 +417,7 @@ export const ERROR_CODE_SPECS: SpecMap = {
     category: 'network',
     severity: 'warning',
     attribution: 'system',
-    httpStatus: 504,
+    httpStatus: 500,
     retryable: false,
     routeFallback: true,
     countAsFailure: false,
@@ -429,7 +429,7 @@ export const ERROR_CODE_SPECS: SpecMap = {
     category: 'network',
     severity: 'warning',
     attribution: 'user',
-    httpStatus: 504,
+    httpStatus: 500,
     retryable: true,
     countAsFailure: false,
     description:
@@ -441,7 +441,7 @@ export const ERROR_CODE_SPECS: SpecMap = {
     category: 'network',
     severity: 'warning',
     attribution: 'user',
-    httpStatus: 504,
+    httpStatus: 500,
     retryable: true,
     countAsFailure: false,
     description:
@@ -455,7 +455,7 @@ export const ERROR_CODE_SPECS: SpecMap = {
     // The provider ended the response without a terminal event. Nothing on our
     // side failed to parse, so this is not a harness stream error.
     attribution: 'provider',
-    httpStatus: 502,
+    httpStatus: 500,
     retryable: true,
     routeFallback: true,
     countAsFailure: false,
@@ -481,10 +481,11 @@ export const ERROR_CODE_SPECS: SpecMap = {
     category: 'stream',
     severity: 'error',
     attribution: 'harness',
-    httpStatus: 504,
+    httpStatus: 500,
     retryable: false,
     countAsFailure: true,
-    description: 'Gateway watchdog killed an idle agent operation.',
+    description:
+      'The platform abandoned an agent operation that stopped making progress: the gateway inactivity watchdog, a stale lease the reaper reclaimed, or a running row whose state was lost (`AbandonOperationService`).',
   },
   [AgentRuntimeErrorType.ConversationParentMissing]: {
     code: AgentRuntimeErrorType.ConversationParentMissing,
@@ -571,7 +572,7 @@ export const ERROR_CODE_SPECS: SpecMap = {
     category: 'stream',
     severity: 'error',
     attribution: 'harness',
-    httpStatus: 504,
+    httpStatus: 500,
     // The step already used the invocation's whole budget; a retry regenerates
     // the same long output from scratch and is billed again by the upstream.
     retryable: false,

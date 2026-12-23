@@ -199,7 +199,7 @@ export interface QueryTopicParams {
   pageSize?: number;
   /**
    * Server-side ordering. Defaults to `updatedAt`. `status` orders by status
-   * priority (see `STATUS_SORT_RANK`) so the sidebar "group by status" mode
+   * priority (see `statusSortRank`) so the sidebar "group by status" mode
    * keeps high-priority topics on the first page.
    */
   sortBy?: TopicQuerySortBy;
@@ -211,9 +211,9 @@ export interface QueryTopicParams {
   /**
    * When true, the SELECT also returns the heavier card-detail columns used
    * by the per-agent Topics management page: `firstUserMessage` (subquery),
-   * `messageCount` (subquery), `description`, `trigger`, and the topic's
-   * `cost` / `tokenUsage` totals. Defaults to false so sidebar paths stay
-   * cheap.
+   * `messageCount` (subquery), `description`, and the topic's `cost` /
+   * `tokenUsage` totals. Defaults to false so sidebar paths stay cheap.
+   * `trigger` is always returned: the sidebar marks webhook topics with it.
    */
   withDetails?: boolean;
 }

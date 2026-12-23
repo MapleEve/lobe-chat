@@ -39,11 +39,30 @@ import type { HeteroOperationCapability } from '@/libs/trpc/utils/internalJwt';
  * at hand is the login of whoever enrolled it. A share visitor's run never gets
  * it: the visitor is not a member who may act in the workspace.
  *
+ * `tools:exec` lets the run search and execute its agent's LobeHub tools through
+ * the builtin MCP (`lobehub_search` / `lobehub_exec`), under the same per-agent
+ * tool policy a native run dispatches with. A share visitor's run never gets it:
+ * those tools act with the creator's data and connectors.
+ *
+ * `vault:request` lets a run the user sent in their own conversation post a
+ * credential card there (`lh vault request`): they save or allow the keys on it,
+ * and the agent's next run in that conversation gets them in its environment.
+ * Only that run gets it, for the same reason as `goal:manage`: a Task run, a
+ * server-started run, a turn another agent sent and a share visitor's run do
+ * not answer the owner's own words, and a Channel run asks on the Channel's own
+ * card (`channel:read`).
+ *
  * Renewal copies the minted claims, so a run never gains any of them later.
  */
 export const heteroOperationCapabilities = (
   prompt: unknown,
   options: {
+    /**
+     * The turn answers a message another agent, a bot user or a provider event put in the
+     * owner's topic (`metadata.agentSender`, `botSender`, `externalOrigin`), not words the owner
+     * typed: it never asks for keys.
+     */
+    agentSent?: boolean;
     channel?: boolean;
     /**
      * A share visitor drives the run. It gets only the run's own callbacks:
@@ -56,7 +75,13 @@ export const heteroOperationCapabilities = (
   } = {},
 ): HeteroOperationCapability[] => {
   if (options.shareVisitor)
-    return ['hetero:ingest', 'hetero:finish', 'hetero:intervention:read', 'work:write'];
+    return [
+      'hetero:ingest',
+      ...(options.channel ? (['channel:owner'] as const) : []),
+      'hetero:finish',
+      'hetero:intervention:read',
+      'work:write',
+    ];
 
   const directUserTurn = !!options.userTurn && !options.channel && !options.taskId;
   return [
@@ -67,6 +92,8 @@ export const heteroOperationCapabilities = (
     'hetero:intervention:read',
     ...(isGoalPrompt(prompt) || directUserTurn ? (['goal:manage'] as const) : []),
     ...(options.taskId ? (['acceptance:evidence'] as const) : []),
+    'tools:exec',
+    ...(directUserTurn && !options.agentSent ? (['vault:request'] as const) : []),
     'work:write',
   ];
 };

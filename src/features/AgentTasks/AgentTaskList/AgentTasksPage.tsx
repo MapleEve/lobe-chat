@@ -2,14 +2,16 @@ import {
   ActionIcon,
   Button,
   Flexbox,
+  Icon,
   Pagination,
+  Spin,
   TabsIndicator,
   TabsList,
   TabsRoot,
   TabsTab,
   Text,
 } from '@lobehub/ui';
-import { Plus } from 'lucide-react';
+import { CalendarDays, LayoutList, Plus } from 'lucide-react';
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useSearchParams } from 'react-router';
@@ -71,7 +73,7 @@ import { getMyTaskListOptions } from './myTaskListOptions';
 import { shouldRenderTaskAgentPanelToggle } from './taskAgentPanelToggle';
 import TaskList from './TaskList';
 import TaskListVisibilityFilter from './TaskListVisibilityFilter';
-import TasksGroupConfig, { type TaskPanelViewMode } from './TasksGroupConfig';
+import TasksGroupConfig from './TasksGroupConfig';
 import { taskListCollapseScopeKey } from './useTaskListGroupCollapse';
 
 interface TaskCreateActionBehaviorParams {
@@ -138,6 +140,38 @@ export const resolveHeaderEmptyHero = ({
   isEmptyHero: boolean;
   isOrdinaryCollection: boolean;
 }) => isOrdinaryCollection && isEmptyHero && !hasOnlyArchivedTasks;
+
+/**
+ * Which request the header's refresh spinner follows: the surface actually
+ * rendered. The scheduled calendar loads (and polls) its own month, so it gets
+ * none; the empty hero replaces the board, so there the page's list request is
+ * what the user sees.
+ */
+export const resolveHeaderRefreshing = ({
+  boardRevalidating,
+  collectionRevalidating,
+  isBoardView,
+  isCalendarView,
+  isEmptyHero,
+  isMineBoard,
+  isOrdinaryCollection,
+  listRevalidating,
+}: {
+  boardRevalidating: boolean;
+  collectionRevalidating: boolean;
+  isBoardView: boolean;
+  isCalendarView: boolean;
+  isEmptyHero: boolean;
+  isMineBoard: boolean;
+  isOrdinaryCollection: boolean;
+  listRevalidating: boolean;
+}): boolean => {
+  if (isCalendarView) return false;
+  if (isOrdinaryCollection) {
+    return isBoardView && !isEmptyHero ? boardRevalidating : listRevalidating;
+  }
+  return isMineBoard ? boardRevalidating : collectionRevalidating;
+};
 
 interface AgentTasksPageProps {
   /**
@@ -222,10 +256,13 @@ export const getMyTaskViewOptions = (viewOptions: TaskListViewOptions): TaskList
  */
 export const PAGINATED_COLLECTION_PINNED_OPTIONS = ['ordering', 'showSubTasks'] as const;
 
-/** The views the scheduled tab offers: its calendar and its schedule table, no board. */
+/**
+ * The views the scheduled tab offers, in header tab order: its schedule table
+ * first (the default) and its calendar, no board.
+ */
 export const SCHEDULED_TASK_VIEW_MODES = [
-  'calendar',
   'list',
+  'calendar',
 ] as const satisfies ScheduledTaskViewMode[];
 
 /**
@@ -234,12 +271,12 @@ export const SCHEDULED_TASK_VIEW_MODES = [
  * unconditionally while still showing the switch, so picking Board did nothing
  * at all. The ordinary collections follow the list / board mode. Only recurring
  * tasks have a time, so only the scheduled tab has a calendar, on its own
- * mode (the calendar unless the table was picked); it has no board.
+ * mode (the table unless the calendar was picked); it has no board.
  */
 export const resolveTaskCollectionView = (
   collection: TaskCollection,
   viewMode: TaskViewMode,
-  scheduledViewMode: ScheduledTaskViewMode = 'calendar',
+  scheduledViewMode: ScheduledTaskViewMode = 'list',
   /** Off on a narrow screen: a month grid's seven columns do not fit a phone. */
   calendarAvailable = true,
 ): 'board' | 'calendar' | 'list' => {
@@ -356,7 +393,7 @@ const AgentTasksPage = memo<AgentTasksPageProps>(({ agentId, headerActions, proj
     : agentId
       ? { agentId }
       : { allAgents: true };
-  const { error, isLoading, mutate, queryKey } = useFetchTaskList({
+  const { error, isLoading, isRevalidating, mutate, queryKey } = useFetchTaskList({
     ...listScope,
     automated: false,
     complete: isListView,
@@ -525,9 +562,9 @@ const AgentTasksPage = memo<AgentTasksPageProps>(({ agentId, headerActions, proj
   );
 
   const handleScheduledViewModeChange = useCallback(
-    (mode: TaskPanelViewMode) =>
+    (mode: string) =>
       updateSystemStatus(
-        { scheduledTaskViewMode: mode === 'calendar' ? 'calendar' : 'list' },
+        { scheduledTaskView: mode === 'calendar' ? 'calendar' : 'list' },
         'updateScheduledTaskViewMode',
       ),
     [updateSystemStatus],
@@ -579,6 +616,20 @@ const AgentTasksPage = memo<AgentTasksPageProps>(({ agentId, headerActions, proj
     },
     [searchParams, setSearchParams],
   );
+
+  // A persisted copy paints at once and can be stale: show the refresh in the
+  // header, like the sidebar's topic list, instead of letting it pass as current.
+  const [isBoardRevalidating, setBoardRevalidating] = useState(false);
+  const isRefreshing = resolveHeaderRefreshing({
+    boardRevalidating: isBoardRevalidating,
+    collectionRevalidating: collectionSWR.isRevalidating,
+    isBoardView,
+    isCalendarView,
+    isEmptyHero,
+    isMineBoard,
+    isOrdinaryCollection,
+    listRevalidating: isRevalidating,
+  });
 
   const headerVisibility = getTaskPageHeaderVisibility({
     agentId,
@@ -632,12 +683,44 @@ const AgentTasksPage = memo<AgentTasksPageProps>(({ agentId, headerActions, proj
     </Flexbox>
   );
 
+  // The scheduled tab's table / calendar switch sits in the middle of the header
+  // as tabs, not behind the view-options button: it is the only choice that tab
+  // has. A phone gets no calendar, so it has nothing to switch.
+  const showScheduledViewTabs =
+    isScheduledCollection && headerVisibility.showViewOptions && !isMobile;
+  const scheduledViewTabs = showScheduledViewTabs ? (
+    <Flexbox horizontal align={'center'} justify={'center'}>
+      <TabsRoot
+        size={'small'}
+        value={collectionView === 'calendar' ? 'calendar' : 'list'}
+        onValueChange={handleScheduledViewModeChange}
+      >
+        <TabsList>
+          <TabsIndicator />
+          {SCHEDULED_TASK_VIEW_MODES.map((mode) => (
+            <TabsTab key={mode} value={mode}>
+              <Flexbox horizontal align={'center'} gap={6}>
+                <Icon icon={mode === 'calendar' ? CalendarDays : LayoutList} />
+                {t(mode === 'calendar' ? 'taskList.view.calendar' : 'taskList.view.list')}
+              </Flexbox>
+            </TabsTab>
+          ))}
+        </TabsList>
+      </TabsRoot>
+    </Flexbox>
+  ) : undefined;
+
   return (
     <TaskListOriginContext value={taskListOrigin}>
       <Flexbox flex={1} height={'100%'}>
         <NavHeader
-          left={headerLeft}
           styles={showGoalsAndTasksTabs ? undefined : { left: { gap: 8, paddingLeft: 4 } }}
+          left={
+            <Flexbox horizontal align={'center'} gap={8}>
+              {headerLeft}
+              {isRefreshing && <Spin size="small" variant="network" />}
+            </Flexbox>
+          }
           right={
             <Flexbox horizontal align={'center'} gap={4}>
               {showFind && <TaskListFind content={filter?.content} onChange={handleFindChange} />}
@@ -674,19 +757,13 @@ const AgentTasksPage = memo<AgentTasksPageProps>(({ agentId, headerActions, proj
                   onClick={handleCreateScheduledTask}
                 />
               )}
-              {/* A phone gets no scheduled calendar, so that tab has nothing to switch. */}
-              {headerVisibility.showViewOptions && !(isScheduledCollection && isMobile) && (
+              {/* The scheduled tab's only view choice is the header tabs above. */}
+              {headerVisibility.showViewOptions && !isScheduledCollection && (
                 <TasksGroupConfig
                   canGroupByProject={canGroupByProject}
-                  displayOptions={!isScheduledCollection}
                   options={viewOptions}
                   pinnedOptions={isMineCollection ? PAGINATED_COLLECTION_PINNED_OPTIONS : undefined}
                   setOptions={setViewOptions}
-                  {...(isScheduledCollection && {
-                    viewMode: scheduledViewMode,
-                    viewModes: SCHEDULED_TASK_VIEW_MODES,
-                    onViewModeChange: handleScheduledViewModeChange,
-                  })}
                 />
               )}
               {headerVisibility.showTaskAgentPanelToggle && (
@@ -698,7 +775,9 @@ const AgentTasksPage = memo<AgentTasksPageProps>(({ agentId, headerActions, proj
               )}
             </Flexbox>
           }
-        />
+        >
+          {scheduledViewTabs}
+        </NavHeader>
         <TaskFilterBar
           fields={filterFields}
           filter={filter}
@@ -737,6 +816,7 @@ const AgentTasksPage = memo<AgentTasksPageProps>(({ agentId, headerActions, proj
                     : 'taskList.mine.emptyAssigned',
                 )
               }
+              onRevalidatingChange={setBoardRevalidating}
             />
           </Flexbox>
         ) : !isOrdinaryCollection ? (
@@ -822,6 +902,7 @@ const AgentTasksPage = memo<AgentTasksPageProps>(({ agentId, headerActions, proj
               options={viewOptions}
               projectId={projectId}
               routeScope={routeScope}
+              onRevalidatingChange={setBoardRevalidating}
             />
           </Flexbox>
         ) : (

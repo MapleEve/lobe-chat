@@ -2,7 +2,6 @@
 import { createCallAgentManifest } from '@lobechat/builtin-tool-agent-management';
 import { GoalIdentifier, isGoalPrompt } from '@lobechat/builtin-tool-goal';
 import { isDesktop, isHeterogeneousAgentModelId, LOADING_FLAT } from '@lobechat/const';
-import { formatSelectedSkillsContext, formatSelectedToolsContext } from '@lobechat/context-engine';
 import { collectHeteroAttachedFiles } from '@lobechat/heterogeneous-agents';
 import type {
   ChatTopicMetadata,
@@ -12,6 +11,7 @@ import type {
   SendMessageServerResponse,
 } from '@lobechat/types';
 import {
+  applicableAgentDeviceOverride,
   applyTopicModelToHeterogeneousProvider,
   resolveAgentAgencyConfig,
   toComposerUserMessage,
@@ -84,9 +84,9 @@ import {
 import { findUntrackedHeteroMarker } from '@/store/chat/slices/agentRun/actions/transports/gateway/untrackedHeteroRun';
 import {
   getNativeHeteroSessionBindingKey,
-  resolveHeteroResume,
+  resolveHeteroResumeWithCarryover,
 } from '@/store/chat/slices/agentRun/actions/transports/hetero/heteroResume';
-import { snapshotQueuedFiles } from '@/store/chat/slices/operation/types';
+import { type QueuedMessage, snapshotQueuedFiles } from '@/store/chat/slices/operation/types';
 import { PortalViewType } from '@/store/chat/slices/portal/initialState';
 import { chatPortalSelectors } from '@/store/chat/slices/portal/selectors';
 import { topicListFilterOf } from '@/store/chat/slices/topic/projection';
@@ -129,8 +129,10 @@ import {
 import { pageConversationNeedsGateway, preparePageConversation } from '../pageConversation';
 import { mergePartialPersistedMessages, resolveSendResponseMessages } from '../persistedMessages';
 import { resolveExistingTopicForRun } from '../resolveExistingTopic';
+import { resolveAssistantRunModel } from './assistantRunModel';
 import { type ContextCompressionOptions, executeContextCompression } from './compression';
 import { getOptimisticMessageMedia } from './optimisticMessageMedia';
+import { buildPersistedSelectionContent } from './persistedSelectionContent';
 import { findRunningBlockingOp } from './queueBlockingOp';
 import { resolveSendProjectRun, resolveSendRunCwd, type SourceTopicDirectory } from './runCwd';
 import { getSendConversationMode } from './sendConversationMode';
@@ -280,6 +282,7 @@ export class ConversationLifecycleActionImpl {
     onMessagePersisted,
     onTopicCreated,
     preserveComposer,
+    followUpMode,
     queueHead,
     signal,
     sourceTopic,
@@ -406,12 +409,11 @@ export class ConversationLifecycleActionImpl {
     });
     const usesWorkspaceMemberSelection =
       !!agent?.workspaceId && agent.visibility !== 'private' && !canManage;
-    // Every workspace caller's override matters — a manager's / private owner's
-    // `local` pick also lives in `agentDeviceOverrides` (the shared row must
-    // never reference a personal device); `resolveAgentAgencyConfig` decides
-    // how it applies per role.
     const deviceOverride = agent?.workspaceId
-      ? getUserStoreState().workspaceUserPreference.agentDeviceOverrides?.[agentId]
+      ? applicableAgentDeviceOverride(
+          getUserStoreState().workspaceUserPreference.agentDeviceOverrides?.[agentId],
+          { ...agent, selectionPolicy: agentConfig?.agencyConfig?.executionTargetSelectionPolicy },
+        )
       : undefined;
     // Runtime selection uses the switcher's per-user device override (a private
     // workspace-local pick is safe to run in-process on this member's desktop);
@@ -656,24 +658,27 @@ export class ConversationLifecycleActionImpl {
         context: operationContext,
         isGatewayRun: runtimeType === 'gateway' && !directMentionRoute && !willCreateNewTopic,
       });
+    /** This send as a queued message. */
+    const toQueuedMessage = (): QueuedMessage => ({
+      content: message,
+      createdAt: Date.now(),
+      editorData: editorData ?? undefined,
+      files: fileIdList,
+      filesPreview: snapshotQueuedFiles(files),
+      ...(forceRuntime ? { forceRuntime } : {}),
+      ...(followUpMode && { followUpMode }),
+      id: nanoid(),
+      interruptMode: 'soft',
+      metadata: userMessageMetadata,
+    });
     /** Queue this send behind what holds `key`; on the server when the run can join it there. */
     const queueThisSend = (key: string) => {
-      const queuedId = nanoid();
+      const queued = toQueuedMessage();
+      const queuedId = queued.id;
       const queueOnServer = canQueue(key);
       this.#get().enqueueMessage(
         key,
-        {
-          id: queuedId,
-          content: message,
-          editorData: editorData ?? undefined,
-          files: fileIdList,
-          filesPreview: snapshotQueuedFiles(files),
-          ...(forceRuntime ? { forceRuntime } : {}),
-          interruptMode: 'soft',
-          metadata: userMessageMetadata,
-          createdAt: Date.now(),
-          ...(queueOnServer && { serverDelivery: 'appending' as const }),
-        },
+        { ...queued, ...(queueOnServer && { serverDelivery: 'appending' as const }) },
         runningQueueBlockingOp?.id,
       );
       if (queueOnServer)
@@ -709,17 +714,7 @@ export class ConversationLifecycleActionImpl {
       willCreateNewTopic,
     );
     if (orphanedQueueKey && !onlyAddUserMessage && !queueHead) {
-      this.#get().enqueueMessage(orphanedQueueKey, {
-        content: message,
-        createdAt: Date.now(),
-        editorData: editorData ?? undefined,
-        files: fileIdList,
-        filesPreview: snapshotQueuedFiles(files),
-        ...(forceRuntime ? { forceRuntime } : {}),
-        id: nanoid(),
-        interruptMode: 'soft',
-        metadata: userMessageMetadata,
-      });
+      this.#get().enqueueMessage(orphanedQueueKey, toQueuedMessage());
       const restarted = drainQueuedTurn(this.#get, orphanedQueueKey);
       notifyMessageAccepted();
 
@@ -1495,10 +1490,9 @@ export class ConversationLifecycleActionImpl {
           : persistedMetadata?.pageSelections;
 
         // Read heterogeneous-agent session id from topic metadata for multi-turn
-        // resume. `resolveHeteroResume` drops the sessionId when the saved cwd
-        // doesn't match the current one, so CC doesn't emit
-        // "No conversation found with session ID". Pre-binding native rows
-        // retain the old cwd-only behavior, independent of the Labs flag.
+        // resume. The sessionId is dropped when the saved cwd doesn't match the
+        // current one (else CC emits "No conversation found with session ID"),
+        // and a topic just moved from another machine resumes the session it left.
         // Store lookup first (freshest optimistic edits), but fall back to the
         // server row resolved above — the paginated store misses deep-linked
         // older topics, and a miss here silently dropped `--resume` even when
@@ -1508,16 +1502,14 @@ export class ConversationLifecycleActionImpl {
             ? topicSelectors.getTopicById(heteroContext.topicId)(this.#get())
             : undefined) ?? existingTopic;
         const providerBinding = heterogeneousProvider.authMode === 'api';
-        const { cwdChanged, reason, resumeBindingKey, resumeSessionId } = resolveHeteroResume(
-          topic?.metadata,
-          workingDirectory,
-          {
+        const { cwdChanged, reason, resumeBindingKey, resumeSessionId } =
+          resolveHeteroResumeWithCarryover(topic?.metadata, workingDirectory, {
+            agentType: heterogeneousProvider.type,
             currentBindingKey: providerBinding
               ? undefined
               : getNativeHeteroSessionBindingKey(heterogeneousProvider.type),
             providerBinding,
-          },
-        );
+          });
         if (cwdChanged) {
           toast.info(t('heteroAgent.resumeReset.cwdChanged', { ns: 'chat' }));
         } else if (reason === 'binding_changed') {
@@ -1751,35 +1743,25 @@ export class ConversationLifecycleActionImpl {
 
     try {
       throwIfSendAborted(signal);
-      const { model, provider } = agentSelectors.getAgentConfigById(agentId)(getAgentStoreState());
-
       const topicId = operationContext.topicId;
-
-      // Persist selected skill/tool context into user message content so it survives across turns.
-      // Deduplicate: skip skills/tools already @mentioned in earlier messages (via editorData).
-      const previouslyMentionedSkills = new Set<string>();
-      const previouslyMentionedTools = new Set<string>();
-
-      for (const m of messages) {
-        if (m.role !== 'user') continue;
-        for (const s of parseSelectedSkillsFromEditorData(m.editorData ?? undefined)) {
-          previouslyMentionedSkills.add(s.identifier);
-        }
-        for (const t of parseSelectedToolsFromEditorData(m.editorData ?? undefined)) {
-          previouslyMentionedTools.add(t.identifier);
-        }
-      }
-      const dedupedSkills = enrichedSelectedSkills.filter(
-        (s) => !previouslyMentionedSkills.has(s.identifier),
-      );
-      const dedupedTools = enrichedSelectedTools.filter(
-        (t) => !previouslyMentionedTools.has(t.identifier),
+      // Record the model the run executes on; a direct @mention runs the mentioned agent's own.
+      const { model, provider } = resolveAssistantRunModel(
+        agentSelectors.getAgentConfigById(agentId)(getAgentStoreState()),
+        directMentionRoute
+          ? undefined
+          : willCreateNewTopic
+            ? newTopicModel.snapshot
+            : topicId
+              ? topicSelectors.getTopicModelById(topicId)(this.#get())
+              : undefined,
       );
 
-      const skillContext = formatSelectedSkillsContext(dedupedSkills);
-      const toolContext = formatSelectedToolsContext(dedupedTools);
-      const contextSuffix = [skillContext, toolContext].filter(Boolean).join('\n');
-      const persistedContent = contextSuffix ? `${message}\n\n${contextSuffix}` : message;
+      const persistedContent = buildPersistedSelectionContent({
+        history: messages,
+        message,
+        selectedSkills: enrichedSelectedSkills,
+        selectedTools: enrichedSelectedTools,
+      });
       data = await aiChatService.sendMessageInServer(
         {
           conversationMode: getSendConversationMode(

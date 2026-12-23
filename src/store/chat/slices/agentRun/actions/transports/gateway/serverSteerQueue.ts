@@ -147,6 +147,7 @@ const appendWithRetry = async (
           editorData: message.editorData,
           filesPreview: message.filesPreview as Record<string, any>[] | undefined,
         },
+        followUpMode: message?.followUpMode,
         id,
         request,
       });
@@ -515,6 +516,7 @@ export const restoreServerQueuedMessages = async (
         filesPreview: entry.filesPreview as unknown as QueuedFile[],
       }),
       ...(entry.fileIds?.length && { files: entry.fileIds }),
+      ...(entry.followUpMode && { followUpMode: entry.followUpMode }),
       id: entry.id,
       interruptMode: 'soft',
       serverDelivery: 'server',
@@ -587,12 +589,18 @@ export const reclaimServerQueuedMessages = (get: Get, contextKey: string): Promi
 /**
  * Withdraw one queued message from the tray, and from the server when it is
  * there. `false` means the server already took it to deliver, so it must not
- * be sent or edited again.
+ * be sent or edited again. With `cancelDelivery`, one being delivered is taken
+ * back from the agent session when the agent has not read it yet.
  */
-export const withdrawQueuedMessage = async (
-  get: Get,
+export type WithdrawQueuedMessageArgs = [
   contextKey: string,
   id: string,
+  options?: { cancelDelivery?: boolean },
+];
+
+export const withdrawQueuedMessage = async (
+  get: Get,
+  ...[contextKey, id, options = {}]: WithdrawQueuedMessageArgs
 ): Promise<boolean> => {
   await handOffs.get(id);
   const message = findQueued(get, contextKey, id);
@@ -601,6 +609,7 @@ export const withdrawQueuedMessage = async (
   if (message.serverDelivery === 'server' && message.serverRequest) {
     const { state } = await aiAgentService.removeQueuedFollowUp({
       ...surfaceOf(message.serverRequest),
+      ...(options.cancelDelivery && { cancelDelivery: true }),
       id,
     });
     // Taken but not settled: it stays shown until it lands or comes back.

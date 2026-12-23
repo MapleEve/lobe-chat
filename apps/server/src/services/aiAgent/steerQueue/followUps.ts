@@ -15,6 +15,7 @@ import {
   SteerQueueWriteUnknownError,
 } from '@/server/services/redis/steerQueue';
 
+import { cancelHeteroDelivery } from './heteroCancelSteer';
 import type { QueuedFollowUp, QueuedFollowUpRequest } from './index';
 import { findOwnLiveRuns, isRunAlive } from './liveRuns';
 
@@ -38,6 +39,8 @@ export interface QueueFollowUpParams {
    */
   behindOperationId?: string;
   composer?: QueuedFollowUp['composer'];
+  /** The Follow-up behavior it was sent with, when not the user's setting. */
+  followUpMode?: QueuedFollowUp['followUpMode'];
   /** Client-minted entry id; a retry with the same id appends at most once. */
   id?: string;
   /** The fresh-send request, already folded and stripped of branch-only fields. */
@@ -110,6 +113,7 @@ export const queueFollowUp = async (
     audit: params.audit,
     composer: params.composer,
     createdAt: Date.now(),
+    ...(params.followUpMode && { followUpMode: params.followUpMode }),
     id: params.id ?? randomUUID(),
     request,
     userId: ctx.userId,
@@ -162,6 +166,7 @@ export interface ListedFollowUp {
   editorData?: Record<string, unknown>;
   fileIds?: string[];
   filesPreview?: Record<string, unknown>[];
+  followUpMode?: QueuedFollowUp['followUpMode'];
   id: string;
   mentionedAgents?: QueuedFollowUpRequest['mentionedAgents'];
   prompt: string;
@@ -172,7 +177,8 @@ export interface ListedFollowUp {
 /**
  * The caller's follow-ups on a conversation that are not delivered yet, oldest
  * first. `delivering` ones were taken by a run that has not confirmed them:
- * they cannot be withdrawn, and come back as waiting should the delivery fail.
+ * they are withdrawn only by taking them back from the agent ({@link withdrawFollowUp}),
+ * and come back as waiting should the delivery fail.
  */
 export const listFollowUps = async (scope: SteerQueueScope): Promise<ListedFollowUp[]> => {
   let snapshot: { delivering: QueuedFollowUp[]; waiting: QueuedFollowUp[] };
@@ -203,6 +209,7 @@ export const listFollowUps = async (scope: SteerQueueScope): Promise<ListedFollo
       editorData: entry.composer?.editorData,
       fileIds: entry.request.fileIds,
       filesPreview: entry.composer?.filesPreview,
+      ...(entry.followUpMode && { followUpMode: entry.followUpMode }),
       id: entry.id,
       mentionedAgents: entry.request.mentionedAgents,
       prompt: entry.request.prompt,
@@ -223,4 +230,16 @@ export const removeFollowUp = async (scope: SteerQueueScope, id: string) => {
   // neither read as withdrawn nor be resent.
   if (!state) throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Queue unavailable' });
   return { removed: state === 'removed', state };
+};
+
+export const withdrawFollowUp = async (
+  ctx: Pick<FollowUpQueueContext, 'db' | 'workspaceId'>,
+  scope: SteerQueueScope,
+  id: string,
+  options: { cancelDelivery?: boolean } = {},
+) => {
+  const result = await removeFollowUp(scope, id);
+  if (result.state !== 'delivering' || !options.cancelDelivery) return result;
+  if (!(await cancelHeteroDelivery(ctx, scope, id))) return result;
+  return { removed: true, state: 'removed' as const };
 };

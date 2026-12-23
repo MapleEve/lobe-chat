@@ -8,6 +8,7 @@ import {
   performanceRestrictedImportPaths,
   performanceRestrictedImportPatterns,
 } from './lint.bundleBoundaries.mjs';
+import { iconSizeOverrides } from './scripts/iconSizeToken/oxlint.mjs';
 import { stylexMigrationOverrides } from './scripts/stylexMigration/oxlint.mjs';
 
 const [, uiRestrictedImportOptions] = restrictedImports.rules['no-restricted-imports'] as [
@@ -846,6 +847,7 @@ export default defineConfig(
       'src/business/client/hooks/useBusinessSignup.tsx',
       'src/business/client/hooks/useRenderBusinessBatchItem.tsx',
       'src/business/client/hooks/useRenderBusinessChatErrorMessageExtra.tsx',
+      'src/business/client/hooks/useRenderBusinessImageToolError.tsx',
       'src/business/client/hooks/useRenderBusinessVideoBatchItem.tsx',
     ],
     rules: { '@eslint-react/no-unnecessary-use-prefix': 'off' },
@@ -874,6 +876,7 @@ export default defineConfig(
     ],
   ),
   ...(stylexMigrationOverrides as UserOverride[]),
+  ...(iconSizeOverrides as UserOverride[]),
   // CommonJS files rely on `require()` by design
   {
     files: ['**/*.cjs', 'apps/desktop/shell/**/*.js'],

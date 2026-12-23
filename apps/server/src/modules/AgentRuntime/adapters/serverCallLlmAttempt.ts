@@ -18,6 +18,7 @@ import {
   ModelRefusalError,
   resolveImplicitCacheTTLSeconds,
 } from '@lobechat/model-runtime';
+import { createStreamExecutionError as createStreamExecutionErrorBase } from '@lobechat/model-runtime/errors';
 import type {
   AgentShareVisitorIds,
   ChatImageItem,
@@ -29,8 +30,7 @@ import type {
   ModelReasoning,
   ModelUsage,
 } from '@lobechat/types';
-import { AgentRuntimeErrorType, ChatErrorType } from '@lobechat/types';
-import { pickString, toRecord } from '@lobechat/utils/object';
+import { AgentRuntimeErrorType } from '@lobechat/types';
 
 import type { ModelCompletionFailureReason } from '@/business/server/recordModelCompletionFailure';
 import { recordModelCompletionFailure } from '@/business/server/recordModelCompletionFailure';
@@ -102,6 +102,8 @@ interface CreateServerCallLlmAttemptInput {
    */
   enforceInvocationDeadline?: boolean;
   events: AgentEvent[];
+  /** Concrete target model id when the request uses an alias or virtual model. */
+  executionModel?: string;
   getToolActivationContext?: ChatMethodOptions['getToolActivationContext'];
   maxAttempts: number;
   messageCount: number;
@@ -117,82 +119,9 @@ interface CreateServerCallLlmAttemptInput {
   userAgent?: string;
 }
 
-/**
- * Codes a stream `error` payload may legitimately carry in its `type` field.
- *
- * Stream error data is untyped: providers pass their own vocabulary through
- * (`api_error`, `invalid_request_error`, the bare string `error`, …), so `type`
- * is only promoted to a classification when it names a code we actually own.
- */
-const KNOWN_ERROR_CODES = new Set<string>([
-  ...Object.values(AgentRuntimeErrorType),
-  ...Object.values(ChatErrorType).map(String),
-]);
-
-/**
- * Wrap a stream `error` event payload into a throwable Error.
- *
- * Stream sources emit two shapes. A flat one carries `message` at the top
- * level; the classified one — what provider stream transformers produce for
- * terminal policy rejections — nests the human text under `body` and puts the
- * code in `type`:
- *
- * ```ts
- * { body: { context: {…}, message: 'The content was blocked (SAFETY)…' }, type: 'ProviderContentPolicyViolation' }
- * ```
- *
- * Both halves of that shape used to be dropped. `message` was read only from
- * the top level, so the entire payload was `JSON.stringify`-ed into the text,
- * and the code was copied onto the Error as `type` — which `formatErrorForState`
- * does not read (it keys off `errorType`, and its `type`-only path deliberately
- * excludes Error instances). A classified provider rejection therefore landed as
- * an opaque bare 500 carrying a JSON blob for a message.
- */
-export const createStreamExecutionError = (errorData: unknown) => {
-  const errorRecord = toRecord(errorData);
-  const body = toRecord(errorRecord?.body);
-  // A provider runtime error (`AgentRuntimeError.chat`, also what a relayed
-  // device call reports) keeps its text under `error.message`.
-  const nestedError = toRecord(errorRecord?.error);
-  const message =
-    pickString(errorRecord?.message) ??
-    pickString(body?.message) ??
-    pickString(nestedError?.message);
-  const error = new Error(
-    message ? `LLM stream error: ${message}` : `LLM stream error: ${JSON.stringify(errorData)}`,
-  );
-
-  if (errorRecord) {
-    const { message: _message, ...details } = errorRecord;
-    Object.assign(error, details);
-
-    // Surface the classification under the key the error formatter reads, so a
-    // typed stream rejection keeps its code instead of collapsing into a 500.
-    const errorType = pickString(errorRecord.errorType) ?? pickString(errorRecord.type);
-    if (errorType && KNOWN_ERROR_CODES.has(errorType)) {
-      // Hand the payload's `body` over as `_responseBody` in the same step.
-      // `formatErrorForState` builds the display body from
-      // `_responseBody ?? error ?? <the thrown value>`; without this it would
-      // fall through to the Error itself and emit `body: { body: {…}, type,
-      // errorType }`, pushing `provider` / `context` one level below the
-      // `ChatMessageError.body` contract that the renderers read.
-      // Without a `body`, the provider error itself is the display body, shaped
-      // as `/webapi/chat` answers it (`{ error, provider }`): the Ollama card
-      // reads `body.error.message` to offer downloading a missing model.
-      const responseBody =
-        body ??
-        (nestedError
-          ? {
-              error: nestedError,
-              ...(errorRecord.provider === undefined ? {} : { provider: errorRecord.provider }),
-            }
-          : undefined);
-      Object.assign(error, { errorType, ...(responseBody ? { _responseBody: responseBody } : {}) });
-    }
-  }
-
-  return error;
-};
+/** Wrap a stream `error` event payload into a throwable Error that keeps its code. */
+export const createStreamExecutionError = (errorData: unknown) =>
+  createStreamExecutionErrorBase(errorData, { messagePrefix: 'LLM stream error: ' });
 
 export class ServerCallLlmAttempt {
   private answerSalvagedFromReasoning = false;
@@ -202,6 +131,7 @@ export class ServerCallLlmAttempt {
   private completion?: OnFinishData;
   private readonly contentPartEvents: ContentPartData[] = [];
   private readonly ctx: RuntimeExecutorContext;
+  private readonly executionModel?: string;
   private readonly getToolActivationContext?: ChatMethodOptions['getToolActivationContext'];
   private finishReason?: string;
   private grounding: GroundingSearch | null = null;
@@ -241,6 +171,7 @@ export class ServerCallLlmAttempt {
     ctx,
     enforceInvocationDeadline,
     events,
+    executionModel,
     maxAttempts,
     messageCount,
     model,
@@ -258,6 +189,7 @@ export class ServerCallLlmAttempt {
     this.getToolActivationContext = getToolActivationContext;
     this.ctx = ctx;
     this.enforceInvocationDeadline = !!enforceInvocationDeadline;
+    this.executionModel = executionModel;
     this.maxAttempts = maxAttempts;
     this.messageCount = messageCount;
     this.model = model;
@@ -355,7 +287,7 @@ export class ServerCallLlmAttempt {
           const ttlSeconds =
             cacheTTLToSeconds(data.pricingOptions?.lookupParams?.ttl) ??
             (data.usage?.inputCachedTokens
-              ? resolveImplicitCacheTTLSeconds(this.model)
+              ? resolveImplicitCacheTTLSeconds(this.executionModel ?? this.model)
               : undefined);
           this.promptCache = ttlSeconds ? { requestStartedAt, ttlSeconds } : undefined;
           if (data.speed) this.speed = data.speed;

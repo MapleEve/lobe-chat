@@ -12,6 +12,8 @@ import {
 import { isResponsesAPIModel } from '@lobechat/model-runtime/providers/openai/modelId';
 import { LobeVertexAI } from '@lobechat/model-runtime/vertexai';
 import {
+  type AiProviderConfig,
+  type AiProviderSettings,
   type AWSBedrockKeyVault,
   type AzureOpenAIKeyVault,
   ChatErrorType,
@@ -30,7 +32,7 @@ import { safeParseJSON } from '@lobechat/utils';
 import type { AiFullModelCard } from 'model-bank';
 import { isAiModelVisible, ModelProvider } from 'model-bank';
 import { AiProviderBaseURLSchema } from 'model-bank/aiProvider';
-import { DEFAULT_MODEL_PROVIDER_LIST } from 'model-bank/modelProviders';
+import { getDefaultModelProviderList } from 'model-bank/modelProviders';
 
 import { getBusinessModelRuntimeHooks } from '@/business/server/model-runtime';
 import { AiProviderModel } from '@/database/models/aiProvider';
@@ -549,6 +551,19 @@ export const initModelRuntimeWithUserPayload = (
 };
 
 /**
+ * Raw provider configuration read once by a caller such as the agent LLM
+ * transport. `keyVaults` stays encrypted until `initModelRuntimeFromDB` needs
+ * it, so a shared read does not keep decrypted secrets in memory.
+ */
+export interface ProviderConfigSnapshot {
+  config?: AiProviderConfig | null;
+  keyVaults?: string | null;
+  settings?: AiProviderSettings | null;
+}
+
+export type ProviderConfigReader = () => Promise<ProviderConfigSnapshot | undefined>;
+
+/**
  * Initialize ModelRuntime by reading user's provider configuration from database
  *
  * This function replaces the pattern of passing userPayload from frontend.
@@ -571,32 +586,47 @@ export const initModelRuntimeFromDB = async (
   userId: string,
   provider: string,
   workspaceId?: string,
+  readProviderConfig?: ProviderConfigReader,
 ): Promise<ModelRuntime> => {
-  // 1. Get user's provider configuration from database
+  // 1. Get user's provider configuration from database, or use the caller's
+  // shared read of the same provider row.
   const aiProviderModel = new AiProviderModel(db, userId, workspaceId);
 
-  // Use getAiProviderById with KeyVaultsGateKeeper.getUserKeyVaults as decryptor
-  const providerConfig = await aiProviderModel.getAiProviderById(
-    provider,
-    KeyVaultsGateKeeper.getUserKeyVaults,
-  );
+  let sdkType: string | undefined;
+  let keyVaults: ProviderKeyVaults;
+
+  if (readProviderConfig) {
+    const providerConfig = await readProviderConfig();
+    sdkType = providerConfig?.settings?.sdkType;
+    keyVaults = providerConfig?.keyVaults
+      ? ((await KeyVaultsGateKeeper.getUserKeyVaults(providerConfig.keyVaults, userId).catch(
+          () => ({}),
+        )) as ProviderKeyVaults)
+      : {};
+  } else {
+    // Use getAiProviderById with KeyVaultsGateKeeper.getUserKeyVaults as decryptor
+    const providerConfig = await aiProviderModel.getAiProviderById(
+      provider,
+      KeyVaultsGateKeeper.getUserKeyVaults,
+    );
+    sdkType = providerConfig?.settings?.sdkType;
+    keyVaults = (providerConfig?.keyVaults || {}) as ProviderKeyVaults;
+  }
 
   // 2. Resolve the runtime provider for custom providers
   // For custom providers, use sdkType from settings (defaults to 'openai')
-  const sdkType = providerConfig?.settings?.sdkType;
   const runtimeProvider = resolveRuntimeProvider(provider, sdkType);
 
   // 3. Build ClientSecretPayload from keyVaults based on runtimeProvider
   // This ensures provider-specific fields (e.g., cloudflareBaseURLOrAccountID) are included
-  let keyVaults = (providerConfig?.keyVaults || {}) as ProviderKeyVaults;
 
   // 3.5. OAuth device-flow providers with rotating refresh tokens (e.g.
   // SuperGrok): proactively refresh + persist the token pair before building
   // the payload. Mounted here because every server-side LLM call path (webapi
   // chat, agent runtime transport, async image/video, lambda routers)
   // converges on this function.
-  const oauthDeviceFlowConfig = DEFAULT_MODEL_PROVIDER_LIST.find((p) => p.id === provider)?.settings
-    ?.oauthDeviceFlow;
+  const oauthDeviceFlowConfig = getDefaultModelProviderList().find((p) => p.id === provider)
+    ?.settings?.oauthDeviceFlow;
   if (oauthDeviceFlowConfig?.refreshTokenGrant) {
     const freshKeyVaults = await ensureFreshOAuthToken({
       config: oauthDeviceFlowConfig,
@@ -642,11 +672,12 @@ export const resolveProviderResponseApiMode = async (
   userId: string,
   provider: string,
   workspaceId?: string,
+  readProviderConfig?: ProviderConfigReader,
 ): Promise<ProviderResponseApiMode | undefined> => {
   try {
-    const providerConfig = await new AiProviderModel(db, userId, workspaceId).getAiProviderById(
-      provider,
-    );
+    const providerConfig = readProviderConfig
+      ? await readProviderConfig()
+      : await new AiProviderModel(db, userId, workspaceId).getAiProviderById(provider);
 
     const enableResponseApi = providerConfig?.config?.enableResponseApi;
 

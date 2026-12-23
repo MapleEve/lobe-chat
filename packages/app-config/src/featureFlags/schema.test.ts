@@ -124,6 +124,18 @@ describe('FeatureFlagsSchema', () => {
     }
   });
 
+  it('should keep the user-scoped side of the workspace business rollout', () => {
+    for (const value of [true, false, ['user-123', 'rollout:10']]) {
+      const result = FeatureFlagsSchema.safeParse({
+        webhook: true,
+        workspace_unified_plans_users: value,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.data).toMatchObject({ webhook: true, workspace_unified_plans_users: value });
+    }
+  });
+
   it('should reject a boolean business tab workspace scope', () => {
     // Like dev_dock_workspaces: the whole snapshot is refused, so publishers must write a list.
     expect(FeatureFlagsSchema.safeParse({ cloud_device_bundle_workspaces: true }).success).toBe(
@@ -603,6 +615,25 @@ describe('mapFeatureFlagsEnvToState', () => {
       const config = FeatureFlagsSchema.parse({ agent_runtime_slim_state: ['user-1'] });
       expect(mapFeatureFlagsEnvToState(config, 'user-1').enableSlimAgentState).toBe(true);
       expect(mapFeatureFlagsEnvToState(config, 'user-2').enableSlimAgentState).toBe(false);
+    });
+  });
+
+  describe('agent_runtime_state_parts', () => {
+    it('is off by default', () => {
+      expect(DEFAULT_FEATURE_FLAGS.agent_runtime_state_parts).toBe(false);
+      expect(mapFeatureFlagsEnvToState(DEFAULT_FEATURE_FLAGS, 'user-1').enableAgentStateParts).toBe(
+        false,
+      );
+    });
+
+    it('maps true and a user allowlist', () => {
+      expect(
+        mapFeatureFlagsEnvToState({ agent_runtime_state_parts: true }).enableAgentStateParts,
+      ).toBe(true);
+
+      const config = FeatureFlagsSchema.parse({ agent_runtime_state_parts: ['user-1'] });
+      expect(mapFeatureFlagsEnvToState(config, 'user-1').enableAgentStateParts).toBe(true);
+      expect(mapFeatureFlagsEnvToState(config, 'user-2').enableAgentStateParts).toBe(false);
     });
   });
 });

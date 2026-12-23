@@ -1,8 +1,10 @@
+import { normalizeBuiltinToolIdentifier } from '@lobechat/types';
 import debug from 'debug';
 
 import type { OpenAIChatMessage } from '@/types/index';
 
 import { ContextEngine } from '../../pipeline';
+import { isModelPromptFeatureEnabled } from '../../policies/modelPromptPolicy';
 import {
   ActivationResultTrimProcessor,
   AgentCouncilFlattenProcessor,
@@ -34,6 +36,7 @@ import {
   VerifyMessageProcessor,
 } from '../../processors';
 import {
+  A2UI_TOOL_ID,
   ActiveTopicDocumentContextInjector,
   AgentAccountContextInjector,
   AgentBuilderContextInjector,
@@ -57,6 +60,7 @@ import {
   GroupAgentBuilderContextInjector,
   GroupContextInjector,
   HistorySummaryProvider,
+  InlineVisualsProvider,
   KnowledgeInjector,
   LocalSystemToolSnapshotInjector,
   ModelInfoProvider,
@@ -68,11 +72,12 @@ import {
   selectActivatedSkills,
   SelectedSkillInjector,
   selectToolPromptManifests,
+  SentAtInjector,
   SKILL_STORE_TOOL_ID,
   SkillChangesInjector,
   SkillContextProvider,
   SkillImportRouteInjector,
-  SystemDateProvider,
+  SourceDeviceInjector,
   SystemRoleInjector,
   TaskManagerContextInjector,
   TodoInjector,
@@ -97,7 +102,8 @@ const log = debug('context-engine:MessagesEngine');
 /** `AttachmentsIdentifier` from `@lobechat/builtin-tool-attachments`, inlined to avoid a package cycle */
 const ATTACHMENTS_TOOL_ID = 'lobe-attachments';
 const AGENT_DOCUMENTS_TOOL_ID = 'lobe-agent-documents';
-const SKILLS_TOOL_ID = 'lobe-skills';
+/** `SkillsIdentifier` from `@lobechat/builtin-tool-skills`, inlined for the same reason */
+const SKILLS_TOOL_ID = 'builtin-skills';
 
 /**
  * MessagesEngine - High-level message processing engine
@@ -212,6 +218,7 @@ export class MessagesEngine {
       messages,
       agentBuilderContext,
       botPlatformContext,
+      inlineVisuals,
       workspaceContext,
       discordContext,
       connectorOwnershipNote,
@@ -233,8 +240,7 @@ export class MessagesEngine {
       topicReferences,
       documentReferences,
       enableModelInfo,
-      enableSystemDate,
-      timezone,
+      enableSentAt,
     } = this.params;
 
     const isAgentBuilderEnabled = !!agentBuilderContext;
@@ -282,12 +288,6 @@ export class MessagesEngine {
     const isTodoEnabled = effectiveTodos !== undefined;
 
     const toolIds = toolsConfig?.tools || [];
-    // Keep SystemDateProvider independent of dynamically activated tools:
-    // toggling it off when web-browsing or user-memory is activated mid-run
-    // mutates the leading system message and invalidates the prompt-cache prefix.
-    const isSystemDateEnabled = enableSystemDate !== false;
-    // An eval attempt renders "today" from its case clock, never the wall clock.
-    const evalClock = evalContext?.sessionDate ? new Date(evalContext.sessionDate) : undefined;
     const currentUserMessage = [...messages]
       .reverse()
       .find((m) => m.role === 'user' && typeof m.content === 'string')?.content as
@@ -329,6 +329,9 @@ export class MessagesEngine {
     const isSkillStoreReachable =
       (toolsConfig?.manifests ?? []).some((m) => m.identifier === SKILL_STORE_TOOL_ID) ||
       (toolDiscoveryConfig?.availableTools ?? []).some((t) => t.identifier === SKILL_STORE_TOOL_ID);
+    const isA2uiReachable =
+      (toolsConfig?.manifests ?? []).some((m) => m.identifier === A2UI_TOOL_ID) ||
+      (toolDiscoveryConfig?.availableTools ?? []).some((t) => t.identifier === A2UI_TOOL_ID);
 
     // Shared config for all agent document injectors
     const agentDocConfig = {
@@ -395,8 +398,6 @@ export class MessagesEngine {
         context: botPlatformContext,
         enabled: !!botPlatformContext,
       }),
-      // System date
-      new SystemDateProvider({ enabled: isSystemDateEnabled, now: evalClock, timezone }),
       // Model info (name / id / knowledge cutoff)
       new ModelInfoProvider({
         displayName: modelDisplayName,
@@ -415,6 +416,17 @@ export class MessagesEngine {
       new WorkspaceContextInjector({
         context: workspaceContext,
         enabled: !!workspaceContext,
+      }),
+      // Charts and headline numbers drawn inline as ```a2ui fences. Only where the card tool is
+      // reachable (the client renders A2UI), never on bot platforms, which show the raw fence,
+      // never when the run's host reads its reply somewhere that cannot draw fences, and only for
+      // models evaluated to write valid cards.
+      new InlineVisualsProvider({
+        enabled:
+          inlineVisuals !== false &&
+          isA2uiReachable &&
+          !botPlatformContext &&
+          isModelPromptFeatureEnabled('inlineVisuals', model),
       }),
       // Skill context (available skills list + activated skill content).
       // Disabled in chat mode — pairs with the tools-engine gate so the LLM
@@ -544,6 +556,10 @@ export class MessagesEngine {
         enabled: true,
         mcpAppsEnabled: this.params.enableMcpAppContext,
       }),
+      // When each user message was sent (`metadata.sentAt`)
+      new SentAtInjector({ enabled: enableSentAt !== false }),
+      // The machine each user message was sent from (`metadata.sourceDevice`)
+      new SourceDeviceInjector({ enabled: true }),
       // Local-system file snapshots (replay send-time @file reads as real tool results)
       new LocalSystemToolSnapshotInjector({ enabled: true }),
       // Project context (members, linked knowledge, open tasks) for a run inside a project
@@ -711,7 +727,11 @@ export class MessagesEngine {
       }),
       // Tool call processing
       new ToolCallProcessor({
-        genToolCallingName: this.toolNameResolver.generate.bind(this.toolNameResolver),
+        // A call persisted under a renamed tool's legacy id (`lobe-skills`) is
+        // named after the tool's current id, so the history matches the tools
+        // this request declares and the model does not copy the old name.
+        genToolCallingName: (identifier, apiName, type) =>
+          this.toolNameResolver.generate(normalizeBuiltinToolIdentifier(identifier), apiName, type),
         isCanUseFC: capabilities?.isCanUseFC || (() => true),
         model,
         provider,

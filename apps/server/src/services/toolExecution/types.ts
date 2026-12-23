@@ -7,6 +7,7 @@ import {
   type ChatToolPayload,
   type ChatTopicBotContext,
   type ClientSecretPayload,
+  type ContextReplayExecutionBinding,
   type DeviceUnavailableErrorData,
   type EvalMemoryReference,
   type ExecSubAgentParams,
@@ -183,6 +184,11 @@ export interface RunAgentFiles {
 export interface ToolExecutionContext {
   abortSignal?: AbortSignal;
   /**
+   * Whether the calling client renders structured recovery cards for failed
+   * image-generation tool results (`image_tool_error_card` stream feature).
+   */
+  acceptsImageToolErrorCard?: boolean;
+  /**
    * Skills activated so far in the conversation (activateSkill /
    * activateTools tool results), extracted by the runtime executors from the
    * operation's message history — the server-side equivalent of the client
@@ -319,6 +325,12 @@ export interface ToolExecutionContext {
    * flows; `lobe-agent.callSubAgent` uses the per-call `subAgent` runner below.
    */
   execSubAgent?: (params: ExecSubAgentParams) => Promise<unknown>;
+  /**
+   * The persisted execution binding this run started under
+   * (`state.binding.executionBinding`). Dispatch compares it with the current
+   * binding to refuse calls only after a real mid-run device/target change.
+   */
+  executionBinding?: ContextReplayExecutionBinding;
   /**
    * The run's resolved execution plan. Lets a runtime explain a gate the plan
    * imposes (e.g. a device-locked run has no device picker) instead of the
@@ -467,6 +479,11 @@ export interface ToolExecutionResult {
   /** Structured unavailable-device context preserved through the runtime error envelope. */
   errorData?: DeviceUnavailableErrorData;
   state?: Record<string, any>;
+  /**
+   * Whether to stop the agent loop after this tool result instead of scheduling
+   * a follow-up LLM step.
+   */
+  stop?: boolean;
   success: boolean;
   /**
    * The tool message this call already created for itself; the agent runtime

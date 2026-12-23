@@ -2,12 +2,14 @@ import { Hono } from 'hono';
 
 import { registerChannelRoutes } from '@/business/server/channel/honoRoutes';
 
+import { noStore } from '../middlewares/noStore';
 import { agentAccountDigestFlush } from './handlers/agentAccountDigestFlush';
 import { agentAccountWebhook, agentAccountWebhookBodyLimit } from './handlers/agentAccountWebhook';
 import { agentInboxReport } from './handlers/agentInboxReport';
 import { botCallback } from './handlers/botCallback';
 import { botReplay } from './handlers/botReplay';
 import { botWakeFlush } from './handlers/botWakeFlush';
+import { customBotWebhook } from './handlers/customBotWebhook';
 import { deviceToolCompletion } from './handlers/deviceToolCompletion';
 import {
   documentAccess,
@@ -53,6 +55,8 @@ import { serviceTokenAuth } from './middlewares/serviceTokenAuth';
  * and add the corresponding handler here.
  */
 const app = new Hono().basePath('/api/agent');
+
+app.use('*', noStore());
 
 // POST /api/agent — start a new agent operation (QStash sig OR API key)
 app.post('/', qstashOrApiKeyAuth(), execAgent);
@@ -153,6 +157,9 @@ app.post('/webhooks/subagent-callback', qstashAuth(), subAgentCallback);
 
 // POST /api/agent/webhooks/group-member-callback — group-action member bridge (QStash)
 app.post('/webhooks/group-member-callback', qstashAuth(), groupMemberCallback);
+
+// POST /api/agent/webhooks/custom/:botId — custom webhook bots (signed with the bot's secret)
+app.post('/webhooks/custom/:botId', customBotWebhook);
 
 // POST /api/agent/webhooks/:platform[/:appId] — Chat SDK bot platform webhooks
 app.post('/webhooks/:platform/:appId?', platformWebhook);

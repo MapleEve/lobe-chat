@@ -8,7 +8,11 @@ import { router } from '@/libs/trpc/lambda';
 import { findOwnLiveRuns } from '@/server/services/aiAgent/steerQueue/liveRuns';
 import { parkStoppedTaskRun } from '@/server/services/taskLifecycle/reconcileInterrupted';
 
-import { assertCanUseAgentRunConversation, assertCanUseOperationAgent } from './guards';
+import {
+  assertCanControlOperation,
+  assertCanUseAgentRunConversation,
+  assertCanUseOperationAgent,
+} from './guards';
 import { aiAgentWriteProcedure } from './procedures';
 
 const log = debug('lobe-server:ai-agent-router');
@@ -87,6 +91,12 @@ const InterruptTaskSchema = z
  */
 const SetQueuedMessagesSchema = z.object({
   operationId: z.string(),
+  /**
+   * The Follow-up behavior of the first message the composer holds, which
+   * decides whether the run hands its turn back for it. Older clients omit it:
+   * the user's setting decides then.
+   */
+  followUpMode: z.enum(['queue', 'steer']).optional(),
   /** Whether the composer still holds user messages queued behind the run. */
   pending: z.boolean(),
 });
@@ -134,6 +144,26 @@ export const runControlRouter = router({
         };
       }
 
+      // A thread stop ends the run recorded on the thread. Threads are listed
+      // to anyone who may view the conversation, so the thread id alone is not
+      // enough: the run it names goes through the same control check.
+      let controlledOperationId = operationId;
+      if (!controlledOperationId && threadId) {
+        const thread = await ctx.threadModel.findById(threadId);
+        if (!thread) throw new TRPCError({ code: 'NOT_FOUND', message: 'Thread not found' });
+        controlledOperationId = thread.metadata?.operationId;
+      }
+
+      if (controlledOperationId) {
+        await assertCanControlOperation({
+          db: ctx.serverDB,
+          operationId: controlledOperationId,
+          topicId,
+          userId: ctx.userId,
+          workspaceId: ctx.workspaceId,
+        });
+      }
+
       try {
         const result = await ctx.aiAgentService.interruptTask({ operationId, threadId, topicId });
         // A thread stop ends a sub-agent run, never the Task's own run.
@@ -171,6 +201,13 @@ export const runControlRouter = router({
 
       log('Starting execution for operation %s', operationId);
 
+      await assertCanControlOperation({
+        db: ctx.serverDB,
+        operationId,
+        requireKnownOperation: true,
+        userId: ctx.userId,
+        workspaceId: ctx.workspaceId,
+      });
       await assertCanUseOperationAgent({
         db: ctx.serverDB,
         operationId,

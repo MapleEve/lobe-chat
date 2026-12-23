@@ -26,7 +26,11 @@ import {
   SANDBOX_ENVIRONMENT_INIT_TIMEOUT_MS,
   withEnvironmentVariables,
 } from './environmentInit';
-import { EPHEMERAL_SANDBOX_KEEP_ALIVE_MS, isHeteroExecLaunch } from './ephemeralFiles';
+import {
+  EPHEMERAL_SANDBOX_IDLE_MS,
+  EPHEMERAL_SANDBOX_KEEP_ALIVE_MS,
+  isHeteroExecLaunch,
+} from './ephemeralFiles';
 import { isSandboxAccessDeniedError, isSandboxAuthError } from './errors';
 import type {
   SandboxCommandResult,
@@ -41,6 +45,9 @@ const log = debug('lobe-server:sandbox:service');
 
 /** `readLocalFile` is the legacy name still used by ComputerRuntime and remote sandboxes. */
 const READ_FILE_TOOL_NAMES = new Set(['readFile', 'readLocalFile']);
+
+/** One object-key path segment: path separators become `_`. */
+const toKeySegment = (value: string) => value.replaceAll(/[/\\]/g, '_');
 
 export class SandboxMiddlewareService implements SandboxService {
   readonly capabilities: SandboxProviderCapabilities;
@@ -63,13 +70,35 @@ export class SandboxMiddlewareService implements SandboxService {
     toolName: string,
     params: Record<string, unknown>,
   ): Promise<SandboxCallToolResult> {
-    // Before the work, not after: a first call can spend minutes cloning the
-    // environment or running a long command, and the Files panel must see a
-    // sandbox that is in use for all of it, not one that has "not started".
-    // Awaited so a serverless request ending here cannot freeze it, bounded so
-    // a slow Redis never holds up a step of the agent's run.
-    await withinActivityBudget(this.recordAgentActivity(toolName, params));
+    const { activity, topicId, userId } = this.options;
+    if (activity === 'viewer' || !topicId || !userId || !this.isEphemeral()) {
+      return this.executeTool(toolName, params);
+    }
 
+    await withinActivityBudget(this.recordAgentActivity(toolName, params));
+    // Setup and execution can both outlast the idle window. Only refresh the
+    // Files panel's liveness hint: this neither renews the runtime nor clears
+    // evidence that a viewer has already found the sandbox recycled.
+    const heartbeat = setInterval(async () => {
+      try {
+        await redisService.ephemeralSandbox.recordAlive(userId, topicId);
+      } catch (error) {
+        log('Failed to record in-flight sandbox activity for topic %s: %O', topicId, error);
+      }
+    }, EPHEMERAL_SANDBOX_IDLE_MS / 2);
+    try {
+      const result = await this.executeTool(toolName, params);
+      await withinActivityBudget(this.recordAgentActivity(toolName, params));
+      return result;
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
+
+  private async executeTool(
+    toolName: string,
+    params: Record<string, unknown>,
+  ): Promise<SandboxCallToolResult> {
     // A viewer only reads what the agent left. Preparing a sandbox for work —
     // cloning the environment, syncing the topic's uploads — is the agent's
     // call to make, and a viewer's read of a recycled sandbox would otherwise
@@ -82,21 +111,13 @@ export class SandboxMiddlewareService implements SandboxService {
 
     if (READ_FILE_TOOL_NAMES.has(toolName) && typeof params.path === 'string') {
       const mimeType = getLocalImageMimeType(params.path);
-      if (mimeType) {
-        const image = await this.readSandboxImageFile(params.path, mimeType);
-        await withinActivityBudget(this.recordAgentActivity(toolName, params));
-        return image;
-      }
+      if (mimeType) return this.readSandboxImageFile(params.path, mimeType);
     }
 
     const result = await this.provider.callTool(
       toolName,
       this.applyEnvironmentVariables(toolName, params),
     );
-    // Again after the work: the idle window starts when the agent stops, so a
-    // command that ran for minutes must not leave the sandbox looking idle
-    // since it started.
-    await withinActivityBudget(this.recordAgentActivity(toolName, params));
     // A viewer's call says whether the agent's sandbox is still the one there.
     await withinActivityBudget(this.recordViewerOutcome(result));
 
@@ -403,7 +424,9 @@ export class SandboxMiddlewareService implements SandboxService {
     try {
       const now = Date.now();
       const today = new Date(now).toISOString().split('T')[0];
-      const key = `code-interpreter-exports/${today}/${topicId}/${storageName}`;
+      // Both segments come from the caller; a path separator in either would
+      // let the key leave this topic's folder, so each stays one segment.
+      const key = `code-interpreter-exports/${today}/${toKeySegment(topicId)}/${toKeySegment(storageName)}`;
       const upload = await fileService.createPreSignedUpload(key);
 
       const exported = await this.provider.exportFileToUploadUrl({
@@ -486,15 +509,27 @@ export const normalizeSandboxCommandResult = (
 
   const raw = result.result || {};
   const rawExitCode = raw.exitCode ?? raw.exit_code;
-  const exitCode = typeof rawExitCode === 'number' ? rawExitCode : 0;
+  const reportedExitCode = typeof rawExitCode === 'number' ? rawExitCode : undefined;
+  // A command that outlived the provider's wait (or a poll that caught it mid-run)
+  // has no exit code yet. Reporting it as exit 0 would claim it finished.
+  const running = raw.running === true || (raw.running !== false && reportedExitCode === undefined);
   const output = String(raw.stdout || raw.output || '');
   const stderr = raw.stderr === undefined ? undefined : String(raw.stderr);
-  const success = typeof raw.success === 'boolean' ? raw.success : exitCode === 0;
+  const success =
+    typeof raw.success === 'boolean' ? raw.success : running || reportedExitCode === 0;
+  const exitCode = running ? undefined : (reportedExitCode ?? (success ? 0 : 1));
+  const shellId =
+    typeof raw.commandId === 'string'
+      ? raw.commandId
+      : typeof raw.shell_id === 'string'
+        ? raw.shell_id
+        : undefined;
 
   return {
     ...sessionState,
-    exitCode,
+    ...(exitCode !== undefined && { exitCode }),
     output,
+    ...(running && shellId && { shellId }),
     stderr,
     success,
   };

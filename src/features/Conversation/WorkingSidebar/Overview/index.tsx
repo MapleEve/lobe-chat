@@ -41,12 +41,14 @@ import {
 } from '@/store/device';
 import { useUserStore } from '@/store/user';
 import { labPreferSelectors } from '@/store/user/selectors';
+import { useDensity } from '@/styles/density';
 import { sidebarRow } from '@/styles/density.stylex';
 
 import { SidebarRowSkeleton } from '../DeferredSkeleton';
 import GoalSection from '../GoalSection';
 import ProgressSection from '../ProgressSection';
 import { toLinkedPullRequest } from '../PullRequest/useSidebarPullRequests';
+import AppleProjectSection from './AppleProjectSection';
 import { BackgroundTasksSection } from './BackgroundTasks';
 import DeviceStatusSection from './DeviceStatusSection';
 import KeptWorktreeRows, { RemovedWorktreeRow, useTopicWorktrees } from './KeptWorktreeRows';
@@ -68,8 +70,10 @@ import { TerminalRow } from './TerminalRow';
 const styles = stylex.create({
   body: {
     overflowY: 'auto',
-    paddingBlockStart: sidebarRow.paneBlockStart,
-    paddingBlockEnd: sidebarRow.paneBlockEnd,
+    // The Overview floats as a bordered card, not a pane under the tab bar: the
+    // pane's 4px top / 12px bottom left the first row hugging the top border while
+    // the last 36px row added its own inset below. Equal block padding balances them.
+    paddingBlock: sidebarRow.paneBlockEnd,
     paddingInline: sidebarRow.paneInline,
   },
 });
@@ -124,6 +128,7 @@ const Overview = memo<OverviewProps>(
   }) => {
     const { t } = useTranslation('chat');
     const { t: tDevice } = useTranslation('device');
+    const { tokens } = useDensity();
     const isHetero = useAgentStore(agentSelectors.isCurrentAgentHeterogeneous);
     const tunnelsEnabled = useUserStore(labPreferSelectors.enableDeviceTunnel);
     const topicId = useChatStore((s) => s.activeTopicId);
@@ -362,7 +367,7 @@ const Overview = memo<OverviewProps>(
             value={t('workingPanel.overview.sync.behind', { count: aheadBehind!.behind })}
             trailing={
               pulling ? (
-                <RingLoadingIcon size={12} />
+                <RingLoadingIcon size={'1em'} />
               ) : (
                 <span {...stylex.props(rowStyles.rowAction)}>
                   {t('workingPanel.overview.sync.pull')}
@@ -379,7 +384,7 @@ const Overview = memo<OverviewProps>(
             value={t('workingPanel.overview.sync.ahead', { count: aheadBehind!.ahead })}
             trailing={
               pushing ? (
-                <RingLoadingIcon size={12} />
+                <RingLoadingIcon size={'1em'} />
               ) : (
                 <span {...stylex.props(rowStyles.rowAction)}>
                   {t('workingPanel.overview.sync.push')}
@@ -420,7 +425,7 @@ const Overview = memo<OverviewProps>(
           icon={ClipboardListIcon}
           trailing={
             changesPending ? (
-              <RingLoadingIcon size={12} />
+              <RingLoadingIcon size={'1em'} />
             ) : changeStats.files > 0 ? (
               <>
                 <span {...stylex.props(rowStyles.changeAdditions)}>+{changeStats.additions}</span>
@@ -443,6 +448,16 @@ const Overview = memo<OverviewProps>(
         )}
       </>
     );
+
+    const portSwitcher =
+      tunnelsEnabled && deviceId ? (
+        <PortSwitcher
+          active={active}
+          deviceId={deviceId}
+          topicId={topicId ?? undefined}
+          workingDirectory={workingDirectory}
+        />
+      ) : null;
 
     const workspaceSection = repoType ? (
       isGitLoading ? (
@@ -486,13 +501,7 @@ const Overview = memo<OverviewProps>(
               )}
               {(repoType || !!pullRequests?.length) && topicPullRequestRows}
               {/* Outside the git rows: a dev server runs in plain folders too. */}
-              {tunnelsEnabled && deviceId && (
-                <PortSwitcher
-                  active={active}
-                  deviceId={deviceId}
-                  workingDirectory={workingDirectory}
-                />
-              )}
+              {portSwitcher}
             </Flexbox>
           </>
         )}
@@ -502,10 +511,17 @@ const Overview = memo<OverviewProps>(
 
         {/* The bound machine's live state, as its device card shows it. */}
         {statusDeviceId && <DeviceStatusSection active={active} deviceId={statusDeviceId} />}
+        {deviceId && hasWorkspace && (
+          <AppleProjectSection
+            active={active}
+            deviceId={deviceId}
+            workingDirectory={workingDirectory!}
+          />
+        )}
 
         <TopicBackgroundActivity topicId={topicId} />
         {showEmptyWorkspace && (
-          <Center paddingBlock={24}>
+          <Center paddingBlock={tokens.space3xl}>
             <Empty
               description={t('workingPanel.overview.workspace.emptyDesc')}
               icon={LaptopIcon}
@@ -534,7 +550,7 @@ const Overview = memo<OverviewProps>(
         )}
 
         {!environmentAvailable && !topicId && visibleWorks.length === 0 && (
-          <Center {...sectionProps()} paddingBlock={24}>
+          <Center {...sectionProps()} paddingBlock={tokens.space3xl}>
             <Empty
               description={t('workingPanel.overview.empty')}
               icon={BoxesIcon}
@@ -555,6 +571,8 @@ const Overview = memo<OverviewProps>(
         {topicId && <ThreadListSection afterBreak={showEmptyWorkspace} topicId={topicId} />}
 
         <Flexbox {...sectionProps(showEmptyWorkspace)}>
+          {/* Without a folder the topic's own servers are still worth exposing. */}
+          {!hasWorkspace && portSwitcher}
           {hasWorkspace && (
             <OverviewRow
               icon={FilesIcon}

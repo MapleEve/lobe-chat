@@ -5,6 +5,8 @@ import {
   FileUserIcon,
   GitBranchIcon,
   GraduationCapIcon,
+  InboxIcon,
+  KeyRoundIcon,
   LibraryBigIcon,
   MailIcon,
   MessageSquare,
@@ -68,6 +70,11 @@ const InstructionDynamicMeta = lazy(() =>
 const KnowledgeDynamicMeta = lazy(() =>
   import('@/features/RouteMeta/AgentDynamicMeta').then((module) => ({
     default: module.KnowledgeDynamicMeta,
+  })),
+);
+const CredentialsDynamicMeta = lazy(() =>
+  import('@/features/RouteMeta/AgentDynamicMeta').then((module) => ({
+    default: module.CredentialsDynamicMeta,
   })),
 );
 const SkillsDynamicMeta = lazy(() =>
@@ -146,6 +153,11 @@ const AutomationsDynamicMeta = lazy(() =>
     default: module.AutomationsDynamicMeta,
   })),
 );
+const InboxDynamicMeta = lazy(() =>
+  import('@/features/RouteMeta/AgentDynamicMeta').then((module) => ({
+    default: module.InboxDynamicMeta,
+  })),
+);
 const WebhookDynamicMeta = lazy(() =>
   import('@/features/RouteMeta/AgentDynamicMeta').then((module) => ({
     default: module.WebhookDynamicMeta,
@@ -174,6 +186,9 @@ export const agentShareVisitorTopicRouteMeta = routeMeta({
   Skeleton: ReadOnlyConversationSkeleton,
   titleKey: 'navigation.topics',
 });
+
+/** A Channel run topic, read-only beside the Agent sidebar; titled like a visitor topic. */
+export const agentChannelRunTopicRouteMeta = agentShareVisitorTopicRouteMeta;
 
 export const topicsRouteMeta = routeMeta({
   DynamicMeta: TopicsDynamicMeta,
@@ -210,6 +225,13 @@ export const agentSkillsRouteMeta = routeMeta({
   titleKey: 'navigation.skills',
 });
 
+export const agentCredentialsRouteMeta = routeMeta({
+  DynamicMeta: CredentialsDynamicMeta,
+  icon: KeyRoundIcon,
+  Skeleton: ProfileSkeleton,
+  titleKey: 'navigation.credentials',
+});
+
 export const agentEngineRouteMeta = routeMeta({
   DynamicMeta: EngineDynamicMeta,
   icon: CpuIcon,
@@ -236,6 +258,13 @@ export const agentMailRouteMeta = routeMeta({
   icon: MailIcon,
   Skeleton: createSurfaceSkeleton('list'),
   titleKey: 'navigation.mail',
+});
+
+export const agentInboxRouteMeta = routeMeta({
+  DynamicMeta: InboxDynamicMeta,
+  icon: InboxIcon,
+  Skeleton: createSurfaceSkeleton('list'),
+  titleKey: 'navigation.inbox',
 });
 
 export const agentAutomationsRouteMeta = routeMeta({

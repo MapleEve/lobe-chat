@@ -67,7 +67,7 @@ export interface WorkspaceInstructions {
    */
   path?: string;
   /** Source file the instructions were read from. */
-  source: 'AGENTS.md' | 'CLAUDE.md';
+  source: 'AGENTS.md' | 'AGENTS.override.md' | 'CLAUDE.md';
 }
 
 /**
@@ -93,7 +93,12 @@ export interface WorkspaceInitResult {
 }
 
 export * from './workingDir';
-export { deriveWorktreePath, type DeriveWorktreePathOptions } from './worktreePath';
+export {
+  capWorkingDirs,
+  deriveWorktreePath,
+  type DeriveWorktreePathOptions,
+  isCentralWorktreePath,
+} from './worktreePath';
 
 export interface WorkingDirEntry extends WorkingDirConfig {
   /**
@@ -250,6 +255,12 @@ export interface DeviceRunningSummary {
  */
 export const DEVICE_TERMINAL_METADATA_KEY = 'terminal';
 
+/**
+ * `metadata` key a macOS desktop client reports when it can publish its main display and
+ * Simulators to another desktop of the same account (device streaming).
+ */
+export const DEVICE_STREAMING_METADATA_KEY = 'streaming';
+
 export interface DeviceListItem {
   architecture?: string | null;
   channels: DeviceChannel[];
@@ -292,6 +303,15 @@ export interface DeviceListItem {
    * offline. Never sent by the server.
    */
   onlineUnknown?: boolean;
+  /**
+   * True when the row belongs to the caller: every personal row, and a
+   * workspace row the caller enrolled or shared from their own machine. False
+   * for a workspace device another member made public. Lets agents and the CLI
+   * tell "my computer" apart from a colleague's shared machine without a
+   * separate identity lookup. `undefined` only on client-hydrated snapshots
+   * written before the field existed.
+   */
+  ownedByCaller?: boolean;
   platform: string | null;
   registered: boolean;
   /** Personal (own) vs. workspace-enrolled device — drives picker grouping. */
@@ -952,6 +972,8 @@ export interface DeviceListeningPort {
   cwd?: string;
   /** The listening process runs inside the requested project directory. */
   inProject: boolean;
+  // Absent from devices that predate topic detection.
+  inTopic?: boolean;
   /** Which loopback address reaches it — `ipv6` means `::1` only. */
   loopback: 'both' | 'ipv4' | 'ipv6';
   pid?: number;
